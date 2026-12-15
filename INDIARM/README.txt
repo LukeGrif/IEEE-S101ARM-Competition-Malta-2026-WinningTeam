@@ -18,10 +18,12 @@ Institution:  University of Limerick, Ireland
 Members:
   - Luke Griffin     - AI / software lead: data collection, model
                        training, inference pipeline
-  - [TEAMMATE NAME]  - Hardware / integration lead: arm assembly,
+  - Ben Bartlett     - Hardware / integration lead: arm assembly,
                        calibration, cameras, gripper add-ons
+  - David Santos     - Data and evaluation lead: dataset recording,
+                       testing, scoring and results analysis
 
-Category:     Robot Arm AI Challenge (max. 2 members per team)
+Category:     Robot Arm AI Challenge
 
 
 2. RESULTS
