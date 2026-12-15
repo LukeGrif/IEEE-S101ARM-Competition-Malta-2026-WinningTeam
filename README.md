@@ -11,8 +11,9 @@
 | Name | Role |
 |---|---|
 | Luke Griffin | AI / software lead: data collection, model training, inference pipeline |
-| Ben Bartlett | Hardware / integration lead: arm assembly, calibration, cameras, gripper |
-| David Santos | Data and evaluation lead: dataset recording, testing, scoring and results analysis |
+| David Santos | Hardware and data lead: arm assembly, calibration, cameras, dataset recording, testing |
+
+**Mentor:** Ben Bartlett
 
 ## Results
 
