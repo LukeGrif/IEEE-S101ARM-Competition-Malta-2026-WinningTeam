@@ -1,0 +1,27 @@
+# Rice pour: the positions recorded by teleop (pose_pink.py, pose_blue.py), one option per cup arm.
+# Joint angles in degrees (shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll), as read_joints_rad gives
+# them. cup.pour_start: the cup arm where the pour starts (its wrist roll = the cup's grasp roll); cup.pour_roll_deg:
+# the wrist roll the pour turns to; bowl.hold: the bowl arm meanwhile; bowl.flip: true = the bowl was held with the
+# MOVING jaw inside (as the round grasps it). Written by the pose scripts; the settings are in rice_pour.yaml.
+
+options:
+  cup_follower_pink:
+    cup_arm: follower_pink
+    bowl_arm: follower_blue
+    cup:
+      grasp_roll_deg: 81.54
+      pour_start: [42.69, -43.35, 59.95, -24.63, 81.54]
+      pour_roll_deg: -39.42
+    bowl:
+      flip: true
+      hold: [-59.69, 0.94, -28.15, 85.9, -1.19]
+  cup_follower_blue:
+    cup_arm: follower_blue
+    bowl_arm: follower_pink
+    cup:
+      grasp_roll_deg: -84.97
+      pour_start: [-53.62, -15.59, 29.61, -20.83, -84.97]
+      pour_roll_deg: 41.19
+    bowl:
+      flip: true
+      hold: [55.7, -34.03, 24.52, 71.9, 5.59]

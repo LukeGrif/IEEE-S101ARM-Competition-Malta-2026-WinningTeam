@@ -1,0 +1,230 @@
+# Game 1 with the simple behaviour tree (games/pick_and_place_simple.py, read there through games/rules.py).
+#
+# gripper   per arm, the gripper position (0 closed .. 100 open) taught by hand:
+#               python run_game.py pick_and_place_simple teach-gripper [--arm follower_pink]
+#           used for that arm's opening before every grasp, its opening at the release over the bin, and its gripper
+#           at home and when parking. null: as before (the opening from each object's size, --grip-margin; home and
+#           park at config/arms.yaml home.gripper).
+# gripper_small_mm    the fingertip distance [mm] the gripper opens to for a SMALL object (before the grasp and at
+#                     the release), through each arm's gripper calibration (config/calibration/<arm>/gripper.yaml,
+#                     check-gripper); the large ones and those of unknown size: `gripper` above. null: `gripper`
+#                     for all. (The calibration was measured from 68-75 mm up: 65 mm is slightly extrapolated.)
+# gripper_small_mm_by_shape  {YOLO class: mm}: a small object of that shape opens to this instead of
+#                     gripper_small_mm (hexagonal = the rules' "hexagonal prism", really a pentagonal prism)
+# gripper_extra_mm    [mm] EVERY object opens this much wider between the fingertips than the settings above say
+#                     (before the grasp and at the release): the large ones `gripper` + this (through each arm's
+#                     gripper calibration), the small ones gripper_small_mm / gripper_small_mm_by_shape + this.
+#                     Home and park keep `gripper`. The planner checks the wider jaws: between objects standing
+#                     close together they have less room. null or 0: as before
+# squeeze_extra       units the gripper keeps closing past where it stopped on the object, ON TOP of
+#                     config/grasping.yaml squeeze (2, cylinders 4): a firmer hold, so the object does not slip out
+# confirm_readings    readings in a row at or above --grip-current-ma before the grip counts (the other games: 3);
+#                     the gripper keeps closing while it counts
+# grip_current_ma     [mA] the gripper motor current that counts as holding the object (5 readings in a row,
+#                     confirm_readings); higher: a firmer squeeze before the grip counts (the other games: 80;
+#                     --grip-current-ma overrides it). Was 96 (1.2 x 80)
+# speed               the arms' top joint speed along a path [deg/s] (--speed overrides it; without it: 20).
+#                     Range: more than 0, up to ~150. 20 careful, 40-80 normal, 100-150 fast. Above ~150 the motors
+#                     (STS3215, ~270 deg/s with no load, less with the arm's weight) cannot keep up: the path waits
+#                     whenever the arm is 8 deg behind (--max-lag), so it gets jerkier, not faster
+# accel               how fast they speed up and slow down [deg/s^2] (--accel; without it: 40).
+#                     Range: more than 0, up to ~400. 40-100 smooth, 100-300 brisk; above ~400 the starts and stops
+#                     jolt (a held object may slip). Low with a high speed: short moves never reach it (100 deg/s^2
+#                     takes 1.2 s to get to 120 deg/s)
+# return_speed        the moves back after a release or a miss (home, back off) [deg/s] (--return-speed; without: 60).
+#                     Range as speed; 0: the same as speed
+# return_accel        their speed-up / slow-down [deg/s^2] (--return-accel; without it: 200). Range as accel
+# close_speed         how fast the gripper closes on an object [units of 0-100 per second] (the other games: 40;
+#                     --grip-close-speed overrides it): slower pushes the object away less
+# misses_before_last  an object goes to the end of its arm's list only after this many misses (the first ones: it
+#                     keeps its place and is tried again after the arm's next check of the table)
+# plan_timeout        [s] an object not planned within this is given up and goes to the end of the arm's list
+#                     (tried once more after the others; too slow again: left on the table until the next check).
+#                     null or 0: no limit. Only with the planner in its own process (--planner process, default)
+# centre_width        [m] a strip this wide down the middle of the table, halfway between the two arms' bases: an
+#                     object both arms get near goes to the arm on whose side of the strip it is (pink's side ->
+#                     pink's list, blue's -> blue's), if that arm reaches it and its bin; in the strip it stays in
+#                     the both list. null or 0: no strip (every such object in the both list, as before)
+# ik                  the inverse kinematics: analytic (closed form, planning/analytic_ik.py: every answer in ~2 ms,
+#                     a point out of reach known at once) or numeric (damped least squares, then the particle swarm
+#                     M-FRPSO: the other games' default; the old runner's 12 mm grasp tolerance with analytic gave a
+#                     5 mm collision in the regression scene example)
+# fixed_finger_clearance  [m] the room kept between the FIXED finger and the object as it comes down: the grasp
+#                     point goes from the object's centre towards the fixed finger by half the object's widest width
+#                     + this - 29.9 mm (the fixed finger's distance from the grasp point; the large cube ~9 mm,
+#                     most small objects 0); the moving finger, wide open, pushes it against the fixed one as it
+#                     closes. null: centred, as before
+# drop_reach          [m] where the object is released over its bin: the bin's CENTRE when that is within drop_reach
+# drop_edge           of the arm's base; else the point inside the bin nearest its centre that is within drop_reach,
+# drop_edge_min       kept at least drop_edge [m] inside the bin's walls (released at the very edge it would land on
+#                     the wall). No such point: the WHOLE bin is looked at, not only its middle: of its points within
+#                     drop_reach, the one deepest inside it, if that is at least drop_edge_min [m] inside its walls
+#                     (a bin only partly inside the ring is still used; its wall is 3 mm thick: 0.01 puts the object's
+#                     centre 7 mm past it). No such point either: the bin is out of reach for that arm (its objects
+#                     are left). drop_edge_min null: never nearer the walls than drop_edge (as before).
+#                     drop_reach null: --max-reach (45 cm, the ring in the camera window)
+#                     (state_machine/coordinator.py bin_drop)
+# drop_pivot_reach    [m] the reach over a bin is measured from the arm's SHOULDER PAN AXIS (3.9 cm in front of its
+#                     base point: the arm turns about it) instead of drop_reach from its base: from the arm's model,
+#                     the grasp point gets 40.0-40.3 cm from that axis at drop height in every direction, i.e. 44 cm
+#                     straight ahead but only 40 cm sideways (towards the other arm). With drop_reach the 45 cm ring
+#                     gave an arm bins on the other arm's side whose edge it could not get over. Every point above
+#                     (the centre, drop_edge, drop_edge_min, the bin turned by its angle) must be within it.
+#                     null: drop_reach from the base, as before (state_machine/coordinator.py in_drop_reach)
+# approach            [m] the waypoint above the object the gripper comes down from: this high above its top
+#                     (the other games: --approach, 0.06)
+# path                how the arm gets from one waypoint to the next (above the object, grasp, lift, over the bin):
+#                     direct: no RRT-Connect search. 1. the gripper on a straight line in space (an IK pose every
+#                     2 cm: straight down onto the object, straight up, across), 2. else the straight joint move,
+#                     3. else straight up, across at travel_height and straight down; every move checked for
+#                     collisions (the held object included); none free: that grasp option has no plan (the next is
+#                     tried). rrt: as before (the straight joint move when free, else an RRT-Connect search).
+#                     Simulator (table_photo): direct 14 placed, rrt 15; the test scenes the same; no collisions
+# travel_height       [m above the table] path direct: the height a blocked move goes over the top at (lower in
+#                     3 cm steps where the arm does not reach it). null: 0.20
+# round_time          [s] the whole round (shown as a clock in the windows): when it is up no arm starts a new
+#                     object, an object in the gripper is still placed, then the arms go home. --round-time
+#                     overrides it; null or 0: no limit
+# shared_work         what an arm does once its OWN list is done (state_machine/simple_round.py):
+#   enabled           true: it takes the both list's objects it can take to its bin, and the handoff list's objects
+#                     it reaches: those it puts down on the OTHER arm's side (a free spot), where that arm finds them
+#                     in its own list at its next check of the table (the centre strip rule). false: as before
+#                     (the both and handoff lists wait)
+#   clearance         [m] a put-down spot's centre at least this far from any other object's centre
+#   bin_clearance     [m] ... and at least this far outside every bin's footprint
+#   receiver_reach    [m] ... at most this far from the receiving arm's base (an easy pick for it)
+#   receiver_min      [m] ... and at least this far from it (nearer, its own shoulder hit the object, and the
+#                     giving arm's held object hit the receiving arm at home)
+#   giver_min         [m] ... at least this far from the giving arm's base
+#   min_x             [m] ... at least this far in front of the bases (TABLE x): not behind or beside an arm
+#   giver_inside      [m] ... at least this much inside the giving arm's --max-reach
+#   spots             how many put-down spots are tried (the next one when the plan for one fails), nearest the
+#                     object first
+# lying               SHAPE sorting only: YOLO knows the objects standing up; a cylinder or a pentagonal prism lying
+#                     on its side looks like a box from above: it is often called a cube, or the one taken for the
+#                     other (and went to the wrong bin). A cube is the same on every face, and a lying cylinder is
+#                     longer and narrower than a lying prism (66.7 x 40 against 53 x 47 mm; 50 x 30 against 40 x 35).
+#                     So every cube, cylinder and prism seen is measured (perception/lying.py): each object it could
+#                     be (what YOLO says, standing, of each size; a cylinder and a pentagonal prism of each size
+#                     LYING) is laid where its mask is and turned until its outline, as the camera would see it,
+#                     covers the mask's as well as it can; the depth's height of its top counts too. It becomes a
+#                     lying object only when the best lying one covers the mask clearly better than any standing
+#                     one; which lying one: the one that covers it best, whatever YOLO called it.
+#                     The camera window says on it e.g. "LYING large cylinder 93% (standing 59%, large hexagonal
+#                     78%)": how well it, the best standing one and the best lying one of the other shape cover the
+#                     mask; the lists say "(lying)".
+#   rounds            the rounds it is done in (colour sorting does not need the shape). [] : never
+#   min_overlap       the lying object's outline must cover the mask at least this well (0-1, intersection / union)
+#   margin            ... and this much better than the best cube's, when YOLO says "cube"
+#   margin_named      ... or than the best standing cylinder's / prism's, when YOLO says cylinder or prism (more:
+#                     YOLO's own class for those is only overruled by a clear win)
+#   A lying object is taken from above, the jaws closing across it; its place and height are the lying ones.
+# sweep               when an arm can pick NOTHING (its plans fail again and again: the objects stand too close
+#                     together for two fingers), it pushes the CLOSED gripper through the pile along one short
+#                     straight line, low over the table, goes home and checks the table again: the objects pushed
+#                     apart have room round them (planning/sweep.py, planning/pick_planner.py plan_sweep).
+#   enabled           false: never
+#   after_failures    plans of this arm that failed in a row (no plan, or out of time), with no object planned in
+#                     between, before it sweeps (a failed plan takes up to plan_timeout: 15 are up to ~30 s)
+#   max_sweeps        at most this many sweeps per arm in a round
+#   length            [m] the line: from just outside the pile, through the middle of the most crowded of the
+#                     objects that had no plan, this far
+#   speed, accel      the arm's speed along the line [deg/s, deg/s^2] (slow: it pushes objects)
+#   The line stays on the arm's own side, inside what it reaches, 11 cm from every bin's centre, and ends at least
+#   7 cm inside the tape (nothing is pushed off the taped area); of the directions left, the one that ends where the
+#   most table is bare. No such line, or no plan for it: no sweep (the round goes on as before).
+# relook              the rounds in which an arm looks again (round 3, dynamic sort: a judge moves objects and bins;
+#                     state_machine/simple_round.py): 1. just before an object is planned: moved, it is planned where
+#                     it is now (--redetect-radius); not seen or out of reach: left for the next check of the table.
+#                     2. its bin after the lift, and once more over it before the release: moved more than
+#                     --bin-moved (2 cm), the way to it is planned again, the object held; no such plan: carried
+#                     back and put down where it was picked (found again at the next check). [] : never
+# bin_relook          the rounds in which an arm looks at its object's bin again after the lift, before carrying it
+#                     there (the relook rounds do this anyway): moved more than --bin-moved (2 cm) since the check
+#                     of the table, the way to it is planned again from where the arm holds the object, so it goes
+#                     to the bin where it is NOW, not where it was seen at the check (else every object of the arm's
+#                     list goes to the old place until its next check). Not seen: its place as before. Costs a look
+#                     (~0.6 s) per object. [] : never
+# Objects standing close together (a pile: no room between them for two fingers):
+# neighbour_shape     how the OTHER objects stand in the planner's way (planning/pick_planner.py neighbour_footprint):
+#                     footprint: an object's real outline, turned by the camera's angle of it, where that angle says
+#                     where its faces are (a cube's four faces, the pentagonal prism's five; the round ones stay
+#                     circles); column: a circle of its widest half width, whatever it is (as before: a 40 mm cube
+#                     kept the fingers 28 mm from its centre, the half of its DIAGONAL, 8 mm more than its faces)
+# neighbour_margin    [m] the room kept around each other object, on top of its size (--neighbour-margin overrides it;
+#                     without it 0.005). The collision check keeps its own 5 mm on top of this
+# contact_depths      [m] an object with NO plan clear of the others is planned again with the fingers allowed into
+#                     a neighbour's place on the way down onto the object and back up, each depth in turn, the
+#                     smallest first (so the plan found pushes the least). The depth is measured sideways from where
+#                     the neighbour's side really is: 0 = the fingers may come up to touching it (the 7 mm kept from
+#                     it otherwise, neighbour_margin + the check's 5 mm, are given up); 0.004 = up to 4 mm past its
+#                     side: the finger pushes it that far aside (planning/pick_planner.py neighbour_cores). A finger
+#                     coming down ON a neighbour, farther in than that, is still no plan. Only the two fingers; the
+#                     carry, the held object and the rest of the arm keep clear as always, and the bins, the table
+#                     and the other arm are never touched this way. [] : never (as before). A pushed neighbour is
+#                     found again at the arm's next check of the table (not before: it is planned where it was seen)
+# room_first          [m] an arm's list takes a pile apart from its OUTSIDE: the objects whose two fingers have at
+#                     least this much room between the other objects first (among them: points, height, row, as
+#                     before), then the others, the least crowded first; each object taken makes room for those
+#                     behind it (state_machine/check_table.py by_room). null or 0: points first, as before
+# wait_for_enter      true: the program loads everything first (the camera and its model, the arms connected, the
+#                     planners), checks the table and PLANS each arm's first object (the first of its list that has
+#                     a plan, no time limit; both arms at once), shows the camera window, and waits for ENTER in the
+#                     terminal; until then no arm moves. Enter: both arms go home and start on their planned object
+#                     at the same time (the round's clock starts then too). q in the window or Ctrl+C instead: it
+#                     ends without moving an arm. The arms must stand at home (parked) when it is run: the table is
+#                     looked at with them where they are, and the plans start from the home pose. An object or bin
+#                     moved between the plan and Enter: that plan is made again at the start, as always.
+#                     false: it starts by itself, as before
+# home_before_drop    the rounds in which, after the lift, the arm goes HOME with the object still in the closed
+#                     gripper and looks where its bin is from there (the arm out of the camera's view: nothing of
+#                     it hides the table), instead of looking from where it lifted the object; the way to the bin is
+#                     then planned from home to where the bin is now (state_machine/arm_worker.py bin_from_home). In
+#                     the relook rounds the bin is still looked at once more over it, before the release. Not seen
+#                     from home: its place as before. No way home with the object: the bin is checked from where
+#                     the arm is, as before. Costs the way home and back out (a few seconds per object). [] : never
+# window_width        [pixels] the camera window's width when it opens (its height follows the picture's shape). The
+#                     window can be resized with the mouse at any time (drag an edge or a corner; the picture keeps
+#                     its shape). null: it opens at the picture's own size (1280 wide)
+
+gripper: {follower_pink: 46.5, follower_blue: 46.5}
+window_width: 1600
+wait_for_enter: true
+gripper_small_mm: 55
+gripper_extra_mm: 10
+gripper_small_mm_by_shape: {hexagonal: 65}   # the small pentagonal prism (35 mm wide): a little more room
+squeeze_extra: 3.0
+confirm_readings: 5
+misses_before_last: 1
+grip_current_ma: 115.2
+close_speed: 25.0
+speed: 120
+accel: 100
+return_speed: 60
+return_accel: 200
+plan_timeout: 2.0                     # was 5: in table_photo rounds 2 s placed +1 to +3 objects (most successful plans take < 1.5 s)
+centre_width: 0.07
+bin_keep_out: 0.12                    # [m] a bin seen this close to an arm's base is ignored (the arms at home are in the camera's view)
+round_time: 360                       # 6 min (was 300)
+fixed_finger_clearance: 0.01
+neighbour_shape: footprint
+neighbour_margin: 0.002
+contact_depths: [0.0, 0.008]
+room_first: 0.006
+drop_reach: null
+drop_edge: 0.025
+drop_edge_min: 0.01
+drop_pivot_reach: 0.40
+approach: 0.1
+drop_above: 0.11                      # [m] the jaws over a bin's rim at the release (was 0.08: a little higher)
+drop_clearance: 0.04                  # [m] the held object's bottom over rim + box_margin (was 0.01: the same 3 cm higher)
+ik: analytic
+path: direct
+travel_height: 0.2
+shared_work: {enabled: true, clearance: 0.08, bin_clearance: 0.04, receiver_reach: 0.3, receiver_min: 0.2, giver_min: 0.15,
+  min_x: 0.12, giver_inside: 0.03, spots: 3}
+lying: {rounds: [shape, dynamic], min_overlap: 0.84, margin: 0.04, margin_named: 0.07}
+sweep: {enabled: true, after_failures: 15, max_sweeps: 6, length: 0.14, speed: 25, accel: 60}
+relook: [dynamic]
+home_before_drop: [dynamic]
+bin_relook: []                        # static rounds: the bins only at the check of the table (at home); was [colour, shape] (70c5f4c)

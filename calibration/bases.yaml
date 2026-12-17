@@ -1,0 +1,9 @@
+# Where each follower arm stands on the table (TABLE frame: origin halfway between the two arms' shoulder pan axes,
+# x forward, y towards follower_pink; metres and degrees). Written by calibration/touch.py (calibrate.py step 4: each
+# arm's fixed fingertip touched on marks along the tape, the arm limp); read by every game in place of the base in its own config/arms.yaml.
+
+# NOMINAL (2026-11-27): the arms as they are to be mounted (level, 500 mm apart, square to the tape), until step 4
+# is run on the mounted arms. Never a tilt: a fitted tilt was the arms' sag.
+
+follower_pink: {x: -0.0067, y: 0.2537, yaw_deg: -2.19, z: -0.0019, roll_deg: 0.0, pitch_deg: 0.0}
+follower_blue: {x: -0.01, y: -0.2369, yaw_deg: -7.88, z: -0.0023, roll_deg: 0.15, pitch_deg: -1.34}

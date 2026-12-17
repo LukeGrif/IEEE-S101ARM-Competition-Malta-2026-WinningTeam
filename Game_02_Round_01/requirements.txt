@@ -1,0 +1,13 @@
+# Python packages for this game: pip install -r requirements.txt     (Python 3.10 - 3.12)
+# Also needed, installed separately:
+#   LeRobot (the arms): https://github.com/huggingface/lerobot
+#     e.g. conda create -n lerobot python=3.10 && conda activate lerobot && pip install 'lerobot[feetech]'
+#   ZED SDK and its Python API (pyzed), for the camera: https://www.stereolabs.com/developers/release
+# The offline tests (python src/rice_pour/test_round.py) need only numpy, pyyaml, opencv-python, matplotlib, pybullet.
+
+numpy
+pyyaml
+opencv-python
+matplotlib
+pybullet
+ultralytics

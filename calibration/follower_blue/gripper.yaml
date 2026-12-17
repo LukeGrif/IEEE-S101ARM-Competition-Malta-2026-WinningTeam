@@ -1,0 +1,10 @@
+# The real gripper's fingertip distance [mm] at a command (0-100), measured with a
+# caliper (run_game.py pick_and_place_simple check-gripper). The models of this arm
+# (planner, simulator, live twin) open their jaws to match it (hardware/gripper.py).
+
+tips_mm:
+- [20.7, 41.0]
+- [39.7, 76.0]
+- [44.0, 85.0]
+- [59.7, 106.0]
+- [79.5, 134.0]

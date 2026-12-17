@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<robot name="zed2i">
+  <!-- Same optical convention; native left lens at (51,-52,-3) mm. -->
+  <link name="left_optical_frame">
+    <inertial><mass value="0"/><inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/></inertial>
+    <visual>
+      <origin xyz="0.051 -0.003 -0.052" rpy="-1.57079632679 0 3.14159265359"/>
+      <geometry><mesh filename="zed2i.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="grey"><color rgba="0.28 0.28 0.30 1"/></material>
+    </visual>
+  </link>
+</robot>

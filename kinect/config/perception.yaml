@@ -1,0 +1,8 @@
+# The block colours the Kinect code tells apart (src/perception/colour.py): hue centre and spread in degrees
+# (0-360). The same values as the games' config/perception.yaml "colours".
+
+colours:
+  red: {hue: 353.0, sigma: 12.0}
+  yellow: {hue: 56.0, sigma: 10.0}
+  green: {hue: 181.0, sigma: 12.0}
+  blue: {hue: 235.0, sigma: 12.0}

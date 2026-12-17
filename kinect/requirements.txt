@@ -1,0 +1,12 @@
+# Python packages for the Kinect observer: pip install -r requirements.txt
+# Also needed, installed separately:
+#   The Kinect v1 driver (libfreenect). Ubuntu: sudo apt install freenect
+#   The Kinect's mains adapter (it does not run from USB power alone)
+
+numpy
+pyyaml
+opencv-python
+scipy
+pybullet
+pygame          # the four-pane window (needed when OpenCV is the headless build)
+pytest          # only for tests/

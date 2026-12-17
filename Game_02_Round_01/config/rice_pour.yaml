@@ -1,0 +1,233 @@
+# Game 2, Round 1 (rice pouring): run.py plays it (src/rice_pour/), pose_pink.py / pose_blue.py record the poses.
+#
+# Every round: the camera finds the bowl and the cup (the YOLO model). The cup arm grasps the cup LEVEL from the
+# side; the bowl arm grasps the bowl's rim from ABOVE on the side nearest it. A cup with no such grasp where it
+# stands is first moved in front of its arm and regrasped; an object on the other arm's side is first carried to the
+# middle. Both go to their recorded poses; the cup arm's wrist turns to the recorded pour angle, waits, turns back.
+# run.py plays at the speed preset named by `speed` below (max: the one that gets a round under 45 s).
+#
+# weights          the bowl/cup model (YOLO segmentation weights), a path in the game folder
+# conf             YOLO confidence threshold
+# frames           camera frames per look (positions are their median)
+# max_apart        locate depth: the rim's depth circle is used only within this of the outline's [m] (a sanity check: a tall
+#                  cup's outline is itself ~2.5 cm off, its side shows)
+# cup / bowl       (metres, gripper 0-100)
+#   locate         how its position is found: outline (the mask's outline at the rim height, no depth: the thin
+#                  bowl) or depth (the rim's depth points, the outline when they
+#                  disagree by more than max_apart: the tall cup, whose outline also shows its side)
+#   stl            the object's mesh; null = the first models/objects/*cup*.stl / *bowl*.stl (any case). Its height,
+#                  rim radius and (cup) width at the grasp height (-> the level grasp's opening) come from it, standing
+#                  as in the file (z up, mm or m); without one: radius/height below
+#   radius/height  rim radius and height; null = the camera's (circle fitted to the rim), fallback_* when it cannot
+#   grasp_height   cup: the level jaws' height above the table; null = grasp_fraction of the cup's height (1/3: 5 cm
+#                  of 15 cm); 5 mm higher at a time (never lower) up to max_grasp_height when the arm cannot reach it
+#   grasp_tolerance cup: the planned jaw centre at most this far from that point (the default planner allows 12 mm)
+#   grasp_z_offset cup: added to the planned grasp height: raise it when the real jaws end lower than planned; one
+#                  value, or per arm {follower_pink: m, follower_blue: m} (measured with a ruler: 0.093 - the height
+#                  the empty jaws really reach when sent to 9.3 cm, in m)
+#   move_heights   cup: when it has no grasp at grasp_height where it stands, it is picked up from the SIDE at the
+#                  reachable one of these nearest grasp_height (never from the top), put down in front of its arm and
+#                  regrasped at grasp_height
+#   level_tolerance_deg cup: how far the "level" gripper may tilt (the planner's default 30 deg lets the fingers
+#                  point down and close well below the target)
+#   approach       cup: start this far back along the reach, gripper level, then straight in
+#   grasp_roll_deg cup: wrist roll for the level grasp (jaws closing sideways: about +90 or -90); pick the one that
+#                  leaves the wrist room for the pour turn. The pose scripts record it with the poses
+#   centre_offset  cup: the jaw point this far short of the cup's axis (negative: past it, the gripper further in)
+#   open_margin    cup: the level grasp opens to the cup's width (STL, at the grasp height) + this
+#   open           the opening for the level grasp
+#   rim_open       the opening for a rim grasp from above (the bowl always; the cup only when moving it), kept small
+#                  (45 = nearly closed): the MOVING jaw goes inside, the FIXED jaw outside the wall, on the line from
+#                  the arm's base to the centre
+#   fixed_jaw_gap  rim grasp: the fixed jaw this far off the wall's outside before closing (the bowl: well clear, so
+#                  it never lands on the rim; closing, the moving jaw pulls the wall over to it)
+#   fingertip_height rim grasp: the fingertips stop exactly this high above the table [m]; null = grip_depth
+#   grip_depth     rim grasp: the fingertips go this far below the rim top (when fingertip_height is null)
+#   above          rim grasp: come down onto the rim from this far above
+#   roll_offset_deg rim grasp: added to the computed wrist roll (jaws across the wall); if the jaws come down along
+#                  the rim instead of across it, try 90 / -90
+#   lift           lift this far after grasping (rim_lift: after a rim grasp from above, when the cup is moved)
+#   squeeze        keep closing this much past where the gripper stopped on the object
+#   current_ma     gripper motor current that means "holding"
+#   empty_below    the gripper stopping at or below this (0-100) means it closed on nothing; null = off (the bowl:
+#                  its 1 mm wall lets the gripper close almost fully)
+#   assume_held    true: the object counts as held whatever the gripper reports (the bowl's thin wall), squeezed on
+#   retries        cup: a missed grasp is retried this many times (home, look again at both, plan again)
+#   allow_top_move cup: when it has no side grasp at ANY height (too close to its arm), move it by its rim from above
+#                  (false: the round stops and says so)
+# regrasp_xy       per arm: where (TABLE frame x, y) an object is put down to be regrasped (in front of that arm)
+#                  Both objects on one side: the object for the other arm is put on a handoff point in the middle
+#                  (config/arms.yaml handoff.points) by the arm on that side, and taken from there
+# move_speed       top joint speed of empty moves [deg/s]; carry_speed: when holding something (slower: no spill)
+# pour             the cup arm comes to `above` m straight above its recorded pour position, straight down to it,
+#                  only the wrist roll turns to the recorded pour angle (pour_roll_deg, the pose scripts' step 2; without
+#                  one by roll_deg, sign = direction) at speed deg/s, waits hold s, rises lift_tilted m straight up
+#                  STILL AT THE POUR ANGLE, then turns back upright, then straight up to `above`
+# put_down         after the pour: near = the bowl straight down below where it is, the cup beside it (moved toward
+#                  its arm until clear); back = both where they were taken from. Then home
+# release_height   putting an object down: lowered until its bottom is this far over the table, then released
+# avoid_margin     carrying an object (drop-off, regrasp, put-down): the other object is avoided by this much more,
+#                  sideways and above (its footprint + this)
+# carry_level_tolerance_deg  how far from level a level-held cup may tilt at the poses of a put-down (the grasp
+#                  itself: cup.level_tolerance_deg). The way there is a 3D collision-free path (RRT-Connect) with the
+#                  held object checked against the other one
+# motors           sag_max_deg: how far past its goal a joint that sags under the load may be commanded (the repo's
+#                  default 4: too little for the heavy cup); p_gain: {motor: P coefficient} set at connect (LeRobot
+#                  sets 16 on every joint, the servo's default is 32; stiffer = less sag, may shake); {} = LeRobot's
+# The recorded positions (pose_pink.py, pose_blue.py: teleop) are in config/rice_pour_positions.yaml, not here:
+# recording never rewrites this file.
+
+weights: models/pouring.pt
+conf: 0.4
+frames: 6
+max_apart: 0.05
+
+cup:
+  locate: outline                # was depth: the camera looks straight down into the tube now (raised), its rim is too thin for depth
+  stl: models/objects/rice_tube.stl
+  radius: 0.025
+  height: 0.15
+  fallback_radius: 0.025
+  fallback_height: 0.15
+  grasp_height: 0.093
+  upright_roll_deg: {follower_pink: 90.0, follower_blue: -90.0}   # the cup arm's wrist roll with the cup UPRIGHT:
+                            # where every pour starts. The pose scripts record only the END of the pour and work the
+                            # start out from this (the jaws closing sideways on the standing cup)
+  grasp_fraction: 0.333
+  grasp_tolerance: 0.010      # was 0.006: too strict, a reachable cup got moved and regrasped
+  grasp_z_offset:                # per arm, ADDED to the aim: BIGGER = HIGHER grasp, smaller = lower
+    follower_pink: 0.013         #   pink 70 mm by ruler for 93 commanded (0.023 = exactly 93); 10 mm lower: it grabbed high
+    follower_blue: 0.008         #   blue 75 mm by ruler for 93 commanded (0.018 = exactly 93); 10 mm lower: it grabbed high
+  max_grasp_height: 0.113     # was 0.093 (one height only): up to 2 cm higher is tried before moving the cup
+  move_heights: [0.093, 0.08, 0.105, 0.07, 0.115, 0.06, 0.125, 0.05, 0.04]
+  level_tolerance_deg: 6.0   # was 3.0: too strict (a held cup tilting 6 deg spills nothing)
+  approach: 0.08              # (0.05 until 2026-11-26: it lined up too close to the cup before going in)
+  approach_near: [0.05]       # ... and from this far back where the arm cannot start 8 cm back (a cup near its base)
+  grasp_roll_deg: 90.0
+  centre_offset: 0.0
+  open_margin: 0.01
+  open: 80.0
+  rim_open: 45.0
+  fixed_jaw_gap: 0.002
+  grip_depth: 0.025
+  above: 0.03
+  roll_offset_deg: 0.0
+  lift: 0.08
+  rim_lift: 0.04
+  squeeze: 3.0
+  current_ma: 80.0
+  close_speed: 100.0         # closing speed with current feedback (was 40: slow)
+  empty_below: 8.0
+  assume_held: false
+  retries: 2
+  allow_top_move: false
+
+bowl:
+  locate: outline
+  stl: models/objects/bowl.stl
+  radius: null
+  height: null
+  fallback_radius: 0.05
+  fallback_height: 0.05
+  open: 80.0
+  rim_open: 45.0
+  fixed_jaw_gap: 0.035            # (0.012, then 0.016 on 2026-11-26: the fixed finger still came down on the rim or inside it)
+  fingertip_height: 0.025        # was 0.044, 0.034: the fingertips 2.5 cm below the rim (it could go deeper)
+  grip_depth: 0.006
+  above: 0.06
+  roll_offset_deg: 0.0
+  lift: 0.04
+  squeeze: 8.0               # was 3: blue dropped the bowl; squeezes harder on the rim
+  current_ma: 80.0
+  empty_below: null
+  assume_held: true
+  close_to: null             # null = close with current feedback (quick: close_speed); a number = blind close to
+  close_wait: 0.3            #   it and wait close_wait s (0.3 s was too short: it lifted before it had shut)
+  close_speed: 150.0         # quick close; it stops at the first current rise / stall on the rim (~0.5 s)
+  lift_speed: 30.0           # the lift after the grasp [deg/s] (null = carry_speed / 2)
+
+regrasp_xy:
+  follower_pink: [0.32, 0.25]
+  follower_blue: [0.32, -0.23]
+
+move_speed: 20.0
+carry_speed: 10.0
+carry_accel: 60.0            # [deg/s^2] the planned round: lifting and carrying (200 jerked the bowl out)
+grasp_approach:              # the planned round: the last straight move into a grasp (cup and bowl)
+  speed: 12.0                #   [deg/s] (35 deg/s knocked the cup)
+  settle_timeout: 3.0        #   the arm settles fully on the grasp point before closing [s]
+  bowl_speed: 35.0           #   the bowl: quicker, it needs less care (it is grasped before the cup)
+  bowl_settle_timeout: 1.0
+pour:
+  roll_deg: -100.0
+  above: 0.05
+  lift_tilted: 0.03
+  speed: 15.0
+  hold: 0.8                  # wait at the pour angle [s]; was 3.0: the rice is out or it is not
+  back_speed: 45.0           # the turn back upright after the pour [deg/s] (the rice is out); null = speed
+  baseline: 0.2              # wait before the turn (a load baseline for the graph) [s]; was 1.0
+put_down: near
+# speed_presets   python run_game.py rice_pour_comp --speed <name> (games/rice_pour/speed.py), for that run:
+#                 move_speed / carry_speed (above), accel [deg/s^2], home_speed (every other move: home, wrist,
+#                 gripper) [deg/s], settle_timeout (the most a precise move waits at its end for the last degree)
+#                 [s], max_lag (the path pauses while the arm is this far behind) [deg]. normal = the old behaviour.
+#                 The POUR (pour.speed: the wrist turn, pour.hold) is the same at every speed: no spill.
+#                 Time points: 10 at <= 45 s, 8 <= 60, 6 <= 75, 4 <= 90, 2 <= 120; compare with --speed-report
+speed: max                   # the preset run.py uses (speed_presets below)
+speed_presets:
+  slow:   {move_speed: 15.0, carry_speed: 8.0, accel: 30.0, home_speed: 15.0, settle_timeout: 3.0, max_lag: 8.0}
+  normal: {move_speed: 20.0, carry_speed: 10.0, accel: 40.0, home_speed: 20.0, settle_timeout: 3.0, max_lag: 8.0}
+  fast:   {move_speed: 40.0, carry_speed: 20.0, accel: 100.0, home_speed: 60.0, settle_timeout: 1.5, max_lag: 12.0}
+  max:    {move_speed: 70.0, carry_speed: 30.0, accel: 200.0, home_speed: 90.0, settle_timeout: 1.0, max_lag: 15.0}
+  turbo:  {move_speed: 100.0, carry_speed: 40.0, accel: 300.0, home_speed: 120.0, settle_timeout: 0.6, max_lag: 20.0}
+carry_level_tolerance_deg: 10.0
+avoid_margin: 0.04
+release_height: 0.005
+motors:
+  sag_max_deg: 8.0
+  p_gain: {}
+
+# ready: waiting for the start signal (run.py): the camera detects all the time; the last `frames` frames are kept
+#   moved           the cup or the bowl this far from where the prepared round has it: prepared again [m]
+#   steady          ... once every kept frame has both within this of their median (nobody is moving them) [m]
+ready:
+  moved: 0.005
+  steady: 0.008
+
+# auto: the round's checks (src/rice_pour/round.py)
+#   look_tries      looks before an object counts as not there
+#   workspace       the operating volume, TABLE frame x / y [m]: an object outside it stops the round (move it in)
+#   max_reach       an object farther than this from its nearest arm's base is out of reach [m]
+#   standing_tol    the cup's measured top (camera depth) this close to its height, else it is lying down [m]
+#   sample_period   motor currents sampled at most this often per arm [s] (the load graph)
+#   min_lift_ma     the bowl arm's load must rise at least this much when the bowl is lifted [mA] (used when the
+#                   camera cannot confirm the lift)
+#   put_tol         after the put-down the camera must find each object within this of where it was put [m]
+auto:
+  look_tries: 3
+  workspace: {x: [0.05, 0.50], y: [-0.45, 0.45]}
+  max_reach: 0.42
+  standing_tol: 0.20             # was 0.04: from straight above the depth sees inside the tube, not its top: stand it up yourself
+  sample_period: 0.1
+  min_lift_ma: {bowl: 10}
+  put_tol: 0.04
+
+# competition: which round is played and its checks (src/rice_pour/round.py)
+#   move_fail_deg       a move that matters counts as failed when a joint ends further than this from its target
+#   together_clearance  cup and bowl closer than their footprints + this: grasped one after the other (cup first)
+#   check_bowl          VERIFY: check the bowl was lifted (camera, then load); false = trust the grasp, go on
+#   bowl_lift_fraction  VERIFY: the share of the expected rim growth (camera) that counts as the bowl lifted
+competition:
+  move_fail_deg: 5.0
+  together_clearance: 0.06
+  direct: true               # both arms at once, NO collision planning, NO checks: bowl grasp -> lift -> straight to
+                             # its recorded hold pose; cup grasp -> lift -> (bowl there) straight above the pour;
+                             # pour; put down. false = the planned, checked round
+  cup_waits_for: lift        # direct: the cup arm goes above the pour once the bowl is LIFTED (hold: once it is
+                             # at its hold pose; the cup only comes down to pour after both are there)
+  bowl_straight_on: true     # the bowl arm carries the bowl to its hold pose right after its grasp (no waiting)
+  put_down_together: true    # both put down (and home) at the same time when both put-downs planned
+  finish_look: false         # FINISH: no camera look at the end (the round time stops when the arms are home)
+  check_bowl: false          # false: a grasped bowl is taken as held, no camera look (it cost ~10-40 s a round)
+  bowl_lift_fraction: 0.3     # the bowl counts as lifted when the camera sees this much of the expected rim growth
+                              # (was 0.5; the raised camera and the gripper over the rim make it small); else its load

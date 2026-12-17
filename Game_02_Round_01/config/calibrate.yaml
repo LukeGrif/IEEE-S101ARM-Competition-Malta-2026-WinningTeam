@@ -1,0 +1,27 @@
+# calibrate.py: the camera from the black tape around the working area (src/calibration/camera.py).
+#
+# area       the taped working area in the TABLE frame [m]. size: across (along y, between the arms) and forward
+#            (along x); near: x of its near edge, in front of the TABLE origin (halfway between the arms); tape: the
+#            black tape's width; side: in = size and near are to the tape's OUTER edge, out = to its inner edge
+# roi        the part of the camera image the table plane is fitted in, in pixels of an image of ref_size (scaled to
+#            the real frame size)
+# frames     camera frames grabbed before the fit (the last one is used)
+# keep_out   dark points this close to an arm's base are left out [m] (its cables and shadows look like tape); 0 = off
+# dark       brightness (0-255) below which a table pixel is tape; null = half the table's brightness
+
+area:
+  size: [0.80, 0.50]
+  near: 0.06
+  tape: 0.018
+  side: in
+
+roi:
+  x: 164
+  y: 30
+  w: 1088
+  h: 640
+  ref_size: [1280, 720]
+
+frames: 10
+keep_out: 0.18
+dark: null

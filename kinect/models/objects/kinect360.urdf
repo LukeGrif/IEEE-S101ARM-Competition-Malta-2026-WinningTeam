@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<robot name="kinect360">
+  <!-- Root at the registered colour lens: x image-right, y down, z forward.
+       Native STL is in mm, z up, lenses face -y; colour lens at (-16,-25,38) mm. -->
+  <link name="colour_optical_frame">
+    <inertial><mass value="0"/><inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/></inertial>
+    <visual>
+      <origin xyz="-0.016 0.038 -0.025" rpy="-1.57079632679 0 3.14159265359"/>
+      <geometry><mesh filename="kinect.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="black"><color rgba="0.14 0.14 0.16 1"/></material>
+    </visual>
+  </link>
+</robot>

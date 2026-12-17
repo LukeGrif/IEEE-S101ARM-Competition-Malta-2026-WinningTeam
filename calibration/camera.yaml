@@ -1,0 +1,17 @@
+# The camera calibration: written by `python 02_calibrate.py camera ...`; do not edit by hand.
+# camera_to_table: 4 x 4, ZED left camera (x right, y down, z forward) -> TABLE frame (config/arms.yaml), metres.
+# camera: when, how and how well it was fitted. aruco: the marker dictionary and each marker's TABLE centre.
+
+table_z: 0.0
+camera_to_table:
+- [-0.007743497538504122, 0.9999689468408818, 0.0014641043593233776, 0.310809279723002]
+- [0.9999591864735966, 0.007736590393378352, 0.004665894778584794, -0.0027505669487668874]
+- [0.004654422712090562, 0.0015001749487943417, -0.999988042850535, 0.503104879185701]
+- [0.0, 0.0, 0.0, 1.0]
+camera: {updated: '2026-11-27 15:02:10', method: tape (black tape around the working area + table plane), residual_mm: 0.23619445818109847,
+  serial: null}
+tape:
+  size: [0.8, 0.502]
+  near: 0.06
+  width: 0.018
+  side: in

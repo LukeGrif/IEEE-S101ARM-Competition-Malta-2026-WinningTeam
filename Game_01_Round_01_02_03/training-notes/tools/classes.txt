@@ -1,0 +1,5 @@
+cube
+cylinder
+dodecahedron
+hexagonal
+bin

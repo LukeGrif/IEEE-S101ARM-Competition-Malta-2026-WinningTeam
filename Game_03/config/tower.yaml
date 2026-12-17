@@ -1,0 +1,28 @@
+# Final: Tower Construction Duel - the settings of run.py that are its own. The camera, the grasps, the planner and
+# the arms' motion are Game 1's (../Game_01_Round_01_02_03/config/); where the tower stands, the height reading's fit
+# and Pink's sweep poses are calibration (../calibration/<arm>/game3_rgb_height.yaml, tower.yaml,
+# game3_sweep_poses.yaml; written by run.py --calibrate-height and --record-sweep).
+#
+# block    the cubes: edge length [m] (a block_size in ../calibration/<arm>/tower.yaml is used instead when there
+#          is one) and the colours that count as a block in the picture (the height reading, src/tower_vision.py)
+# verify   the tower's height read from the camera's picture after a block (tower_height_from_image):
+#          image_height_bias [m] is added to the picture's height (it reads a few mm low; a bias saved by
+#          --calibrate-height is used instead of this one); the other values are kept from the tower game they
+#          were tuned in and are not read by run.py
+# sweeps   Pink's recorded sweeps before the build: the top joint speed [deg/s] and acceleration [deg/s^2] of the
+#          moves between the sweep poses (the moves back home go at 150 / 300)
+
+block:
+  size: 0.030
+  colours: [red, blue]
+
+verify:
+  enabled: true
+  max_offset: 0.006
+  collapse_offset: 0.025
+  height_from: image
+  image_height_bias: 0.005
+
+sweeps:
+  speed: 40.0
+  accel: 100.0

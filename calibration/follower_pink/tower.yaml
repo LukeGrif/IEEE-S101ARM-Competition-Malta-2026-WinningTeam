@@ -1,0 +1,14 @@
+# Where this arm builds its tower in the final (games/final/), TABLE frame [m, deg].
+# Written by `python run_game.py final calibrate ...` (from the survey's ranking or a pose recorded by hand); the
+# survey's numbers for the chosen spot are kept with it. Not read by any other game.
+
+x: 0.35
+y: 0.23
+block_size: 0.03
+layers_planned: 9
+pitch_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+sens_xy_mm_per_deg: 5.55937
+source: best_tower rank 9
+from_opponent_m: 0.4504
+date: 2026-11-25 17:59
+off_line_of_fire_deg: 9.9

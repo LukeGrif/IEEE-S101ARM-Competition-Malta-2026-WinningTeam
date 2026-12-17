@@ -1,0 +1,12 @@
+# LeRobot motor calibration of follower_pink (each motor's id, drive mode, homing offset and range).
+# THE calibration every computer runs this arm on: core/arms.py makes LeRobot's file from it, and
+# calibration/calibrate.py step 0 writes it into the arm's motors when they hold another.
+# David's end-stop calibration, 2026-11-26 03:48: every joint pushed to both its stops; the spans checked
+# against the model's stops by calibration/hard_stops.py (the joint offsets come from those stops).
+
+shoulder_pan: {id: 1, drive_mode: 0, homing_offset: -1712, range_min: 697, range_max: 3436}
+shoulder_lift: {id: 2, drive_mode: 0, homing_offset: -1371, range_min: 798, range_max: 3198}
+elbow_flex: {id: 3, drive_mode: 0, homing_offset: 1916, range_min: 846, range_max: 3101}
+wrist_flex: {id: 4, drive_mode: 0, homing_offset: 1691, range_min: 809, range_max: 3164}
+wrist_roll: {id: 5, drive_mode: 0, homing_offset: 977, range_min: 0, range_max: 4095}
+gripper: {id: 6, drive_mode: 0, homing_offset: 976, range_min: 1993, range_max: 3528}
