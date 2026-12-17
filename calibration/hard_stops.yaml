@@ -1,0 +1,12 @@
+# Each joint's mechanical end stops in the URDF (Game_01_Round_01_02_03/models/robot/so101/robot.urdf) [deg],
+# found by calibration/hard_stops.py --sweep (the real meshes collide; the other joints at 0). The joint
+# offsets (<arm>/joint_offsets.yaml) of lift, elbow and wrist_flex are the middle of their stops; the
+# wrist_roll's are matched to the stops read on the robot (calibrate.py step 2).
+
+stops_deg:
+  shoulder_pan: [-116.75, 119.03]
+  shoulder_lift: [-108.59, 104.09]
+  elbow_flex: [-104.44, 90.59]
+  wrist_flex: [-106.94, 103.66]
+  wrist_roll: [-168.06, 172.34]
+  gripper: [-14.56, 121.66]

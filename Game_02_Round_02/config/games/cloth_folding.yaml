@@ -1,0 +1,668 @@
+# Game 2, round 2: cloth folding (rules section 5.8, GAME 2 Round 2). games/cloth_folding/, read through
+# perception/cloth/settings.py. Step 1 is the perception: where each cloth is, its four corners, how folded it is.
+#
+# cloth        the cloths: square, side [m] (rules 5.8.1.105: 300 mm); how many at most (the rules list four,
+#              then speak of three); the colours are not known in advance: they are learnt from each picture
+# tape         the black tape rectangle on the table (docs/Workspace-Drawing-Top-View-v8.pdf): its outer size [m]
+#              and the tape's width [m]. Every picture is mapped to a top view in millimetres from the tape's four
+#              corners, so no other calibration is needed for the shapes. centre_table: the tape's centre in the TABLE
+#              frame [m] (config/arms.yaml), for positions the arms use; null = from config/calibration/camera.yaml
+#              (its tape: near edge + half the depth, centred between the arms)
+# view         the top view: pixels per mm, and how far outside the tape it reaches [m] (cloths may lie over it)
+# table        how the table is told from cloth (perception/cloth/detect.py): the table's colour is learnt
+#              from the inside of the tape in every picture (most of it is table); a pixel is cloth when its
+#              colour (a*, b* in CIELAB: brightness left out, so shadows, glare and a dimmer room do not matter)
+#              is farther than the threshold from the table's: the table's own spread x spread_factor, at least
+#              min_chroma. Lower min_chroma for very pale cloths on a white table.
+# shapes       a cloth region smaller than min_area_mm2 is noise; one whose colour is closer than
+#              merge_colour to another region's is the same cloth colour (two cloths of one colour are told
+#              apart by shape only); size_tolerance [m]: a fitted rectangle within it of 300 x 300 / 300 x 150 /
+#              150 x 150 is flat / half / quarter folded
+# depth        with the ZED's depth: cloth higher than lifted_above [m] over the table is lifted (held up by an
+#              arm); corners lower than on_table [m] are on the table
+# arms         the arms are left out of the picture from their joint angles (perception/arm_model.py: the URDF's
+#              meshes through the camera calibration); their outline is grown by margin_px [px] for calibration
+#              error and motion between reading the joints and the picture
+# zone         the whole round (games/cloth_folding/workflow.py): where the cloth is folded: centred at y [m]
+#              between the arms, its near edge at near_x [m] (just inside the tape's near side), edges along the tape;
+#              turned_near_x: the half-folded cloth's near edge after the quarter turn (nearer: the second fold's
+#              far corners must be in reach)
+# place        where the folded cloth is dragged at the end: its centre (TABLE x, y [m]) and turn [deg]
+# drag         pressing a fingertip on the cloth and dragging it (games/cloth_folding/drag.py): the path's step [m];
+#              press points inset [m] from the edges; the bows tried (sideways bend / chord); how a turn error weighs
+#              against a centre error (turn_weight [m per rad]) and the path's length (length_weight); min_pull: the
+#              finger must start moving away from the cloth's middle (cos of the angle; 0: up to 90 deg); reach [m]
+#              from the base, min_x, keep_out [m] from the other arm's base; max_drags per step; done within
+#              tolerance_m and tolerance_deg; the touch: down in touch_step [m] steps (at most touch_max under the
+#              expected contact) until the current rises by fold_half.contact_ma, then up hover [m] (the finger on
+#              the cloth, 1 mm over the table) to drag; approach_height [m]; speed [deg/s]
+# fold         both folds: the fixed finger's middle inset [m] inside the corner along the side edge and
+#              inset_across [m] in from that edge (the moving jaw outside the cloth on the near side); pressed
+#              press_depth [m] past the contact and held press_dwell [s], closed at close_speed, held grip_dwell [s],
+#              lifted straight up lift_first [m] at lift_speed [deg/s] before the arch; the grippers open over
+#              open_time [s] (gently); the corners from the cloth's segmented region (mask_smooth); at the
+#              arch's peak the far corners are found again on the outline (peak_window, held_radius) and the rest
+#              is planned to them: one move down to place_above over them
+# fold1, fold2 each fold's arch over fold_half's: arch_height [m], arch_peak (where along the way the top is: later
+#              than the middle), arch_width (how sharp), place_above [m] (the arch ends this high over the far
+#              corner, then straight down until the current says the table; fold2: low, a steep last part)
+
+cloth:
+  side: 0.300
+  max_count: 4
+
+tape:
+  size: [0.800, 0.500]
+  width: 0.018
+  centre_table: null
+
+view:
+  px_per_mm: 1.0
+  margin: 0.40              # the top view reaches this far [m] past the tape: the outer cloths of the rules' layout
+                            # overhang it by 0.2 m, and plan B pushes one 0.2 m further (was 0.15)
+  source: calibration       # calibration: the tape from the camera calibration (the arms' frame); tape: found in
+                            # the picture (a cloth or an arm over the tape can move it)
+
+table:
+  spread_factor: 1.6
+  min_chroma: 9.0
+
+colours:                    # the competition's four cloths (rules v0.8 5.8.1.115), told apart by colour
+  use: true                 # false: colours learnt from each picture as before (other cloths, e.g. practice ones
+                            # whose colours are not below: orange and yellow would both count as light yellow)
+  known:                    # name: [a*, b*] relative to the table (CIELAB; from the rules' photo, page 98: the hue
+    light yellow: [-15.0, 67.0]   # 103 deg                                    (only the direction is used: the hue)
+    light green: [-24.0, -6.0]     # 194 deg     run "cloth_folding live", press s: each cloth's a*b* and hue are
+    light blue: [3.0, -28.0]    # 276 deg     printed; put your own cloths' values here if they differ
+    light pink: [56.0, 12.0]      # 12 deg
+  max_hue_error: 40.0       # [deg] a pixel farther than this from every known hue is not one of them (split as before)
+  ignore_inside: true       # a cloth of a known colour counts even when it lies (nearly) all outside the tape (the
+                            # layout's outer cloths, pushed out)
+
+shapes:
+  min_area_mm2: 6000
+  merge_colour: 14.0
+  size_tolerance: 0.055     # (0.045 until 2026-11-25: a half up to 205 mm wide is still a half now, was 195)
+  min_inside: 0.15          # a region less than this share inside the tape (or within an arm's reach) is not a
+                            # cloth (the side cloths start mostly outside it: rules page 89)
+  reach: 0.50               # [m] within this of either arm's base counts as inside the tape (the rules' reach area):
+                            # a cloth the arms can reach is seen and folded wherever it lies; 0: inside the tape only
+
+depth:
+  lifted_above: 0.020
+  on_table: 0.012
+
+arms:
+  margin_px: 14
+
+# fold_half    folding a cloth in half once (games/cloth_folding/fold_half.py), both arms, top-down grips (tilted
+#              where the arm must reach farther)
+#   corner_offset    the fixed finger's middle this far outside the cloth's corner, along the edge [m]: 0 = the
+#                    fixed finger on the corner, the moving jaw pulls the cloth in to it
+#   flip_jaws        the real arms' fixed finger is on the other side of the gripper from the URDF's (seen on the
+#                    arms 2026-11-15: the wrist was 180 deg out); false = as the URDF has it
+#   roll_limit_deg   the wrist roll may turn this far either way [deg] (wider than the URDF's -157..163: the motor
+#                    turns a full circle; with flip_jaws the far corners need ~165-178 deg). If the arm's calibrated
+#                    range is narrower, LeRobot stops the wrist at its end: check it turns that far.
+#   cloth_thickness  added to the fingertips' table height for the expected contact [m]
+#   approach_height  the fingers this far over the table before going down to it [m]
+#   press_depth      after the motors' current shows the fingers on the table, this much further down [m]
+#   press_max        never further than this below the expected contact [m]
+#   contact_ma       a rise of the arm motors' current this big [mA] means the fingers are on the table
+#   open_cmd         the gripper's opening (0-100) for the grip and the release
+#   arch_height      the carry's arch: how high it rises over the straight line [m]
+#   arch_peak        where along the way its peak is (0-1: 0.5 the middle, less: nearer the start)
+#   arch_width       how sharp the bell is (larger: narrower, steeper)
+#   step             the arch's poses are this far apart along it [m]
+#   speed            joint speed along the arch [deg/s]
+#   pause            wait at the peak before looking again [s]
+#   place_above      the arch ends this far over the target, then the press goes down [m]
+#   lift             after the release, STRAIGHT up this far [m], in 1 cm steps (the gripper not turning)
+#   max_tilt_deg     the gripper grips straight down; along the carry it may tilt up to this from down where the
+#                    arm cannot reach farther otherwise (top-down ends ~34 cm from the base: a 300 mm cloth's far
+#                    corners are farther), the jaws still along the edge
+fold_half:
+  corner_offset: 0.0
+  flip_jaws: true
+  roll_limit_deg: 180.0
+  cloth_thickness: 0.002
+  approach_height: 0.03
+  press_depth: 0.004
+  press_max: 0.012
+  fast_ik: false            # (true for two hours on 2026-11-26: measured, it planned 1.7x SLOWER, not faster)
+                            # the planner's faster way to work out a pose (about 3x: a second fold planned in
+                            # 6-26 s). Its poses differ from before by a hair; false = exactly as it was. NEW
+                            # 2026-11-26, not yet run on the arms: if a fold misses or touches the table, set false
+  contact_ma: 60.0
+  contact_fall_ma: 40.0     # ... or FALLEN by this much [mA] (0 = off): on the table a motor that was carrying the arm
+                            # is relieved and its current drops (2026-11-26: -45 mA at a put-down, no rise; a free
+                            # arm's falls were up to -28)
+  touch_slow_dt: 0.05       # (0.12 for an afternoon: it felt the table no better and cost ~1 s a touch)
+                            # near the table (from contact_above_max over where the model has it) each 2 mm step
+                            # takes this long [s]: 17 mm/s. 0.05 = as fast as above it (36 mm/s: the current had not
+                            # risen yet when the line ended, 6-10 mm into the table). Larger = slower, surer
+  contact_above_max: 0.015  # a contact felt more than this [m] above where the model has the table is not the
+                            # table (the arm still moving: its current jumps): the touch goes on down
+  settle_s: 0.3             # before a touch the arm is still (at most this long [s] waiting): fast moves overshoot
+  contact_lag: 0.0          # 0 = off (the current alone decides). > 0: also contact when the arm is this much [m]
+                            # higher than where it was sent AND stopped going down (contact_stall). Off since a real
+                            # run (2026-11-21): a free arm trails its command by 4-5 mm and the arms stopped ~3 cm
+                            # over the cloth; touch.csv records the lag to tune it from
+  contact_stall: 0.3        # with contact_lag: fell less than this x the command over the last 2 steps
+  open_cmd: 40.0
+  arch_height: 0.08
+  arch_peak: 0.4
+  arch_width: 4.0
+  step: 0.01
+  speed: 55.0
+  pause: 0.2
+  place_above: 0.01
+  lift: 0.05
+  max_tilt_deg: 65.0
+
+layout:                     # the rules' start layout (v0.8 page 98): four cloths side by side across the table,
+                            # their far edges on the far tape, nearly touching (workflow.py run_layout, plan B)
+  use: true                # true: the round starts with plan B when the cloths lie like this (else as before);
+                            # off until tested in the simulator (python run_game.py cloth_folding sim --layout)
+  x: 0.40                   # the row's centre line, TABLE x [m]: the cloths' far edge on the far tape (inner edge 0.551)
+  y: [-0.465, -0.155, 0.155, 0.465]   # each start spot's centre, TABLE y [m], blue side first
+  match: 0.12               # a cloth within this [m] of a spot is on it
+  press_mode: closest       # a pull step with press: closest: the reachable press points nearest that spot (as close
+                            # as the arm gets to it); strict: only within 7 cm of it, else the step is skipped; near:
+                            # within 7 cm, else the planner's own choice (2026-11-23: that pushed the outer cloth's
+                            # inner side and folded it over)
+  zone_tolerance: [0.05, 10.0]  # [m, deg] plan B's folds: the cloth this square in the zone before folding (the
+                            # round's drag.tolerance 0.04 m / 10 deg let a cloth 39 mm / 6 deg off be folded: skewed)
+  press_inset: 0.04         # [m] a pull step's press: (near_outer, near_inner, far_outer, far_inner, middle) this
+                            # far in from that corner (the planner keeps its own choice when none is reachable there)
+  reach: 0.46               # [m] the drag planner may reach this far from a base for plan B's pulls (teleop
+                            # reached the outer cloth's near outer corner; each drag's IK still checks it)
+  sequence:                 # plan B (workflow.py run_layout). The cloths numbered left to right as the camera sees
+                            # them: 1 outer_blue, 2 middle_blue, 3 middle_pink, 4 outer_pink. "Top" is the arms' side
+                            # of the table (TABLE x small), "left" the blue side. TABLE x away from the arms, y towards
+                            # pink [m]
+    - together:                             # 1. both arms at once, no look before or after (off screen is fine):
+        - {pull: outer_blue, swing: 45, lead: 0.07, radius: 0.37}   #    blue presses cloth 1 on the side it moves towards (7 cm in
+        - {pull: outer_pink, swing: 55, lead: 0.07, radius: 0.37}   #    from that edge: it pulls, not pushes, no crumpling) and sweeps
+                                            #    it round its base 45 deg to the left, one slow drag (at most 37 cm out: at 42 the arm did 9 cm of the arc);
+                                            #    pink the same with cloth 4 (not folded: left out of the way), 55 deg
+                                            #    to the right: further, cloth 3's sweep comes after it
+    - {pull: middle_pink, swing: 40, lead: 0.07}   # 2. pink sweeps cloth 3 round its base 40 deg: up and out to the right,
+                                            #    out of the zone (40: on 2026-11-23 it went about half as far as the arc)
+    - {fold: middle_blue}                   # 3. cloth 2 into the middle of the zone, folded
+    - together:                             # 4. at the same time: blue pushes cloth 2's quarter to the top left
+        - {pull: middle_blue, to: [0.15, -0.27], arm: follower_blue}   #    corner, pink pulls cloth 3 to
+        - {pull: middle_pink, to: [0.32, 0.24], arm: follower_pink}    #    just beside the zone (clear of the
+                                            #    quarter leaving it): its drag into the zone after is short
+    - {fold: middle_pink}                   # 5. cloth 3 into the zone, folded
+    - {park: middle_pink, to: [0.15, 0.27]} # 6. ... to the top right corner
+    - {fold: outer_blue}                    # 7. cloth 1 brought across into the zone, folded
+                            # then the round ends: three cloths folded score enough (rules v0.8); cloth 4 stays
+                            # where the sweep left it, cloth 1's quarter in the zone (layout.tidy false)
+    #  - {park: outer_blue, to: [0.45, -0.27]} # (8. cloth 1's quarter to the bottom left corner)
+    #  - {fold: outer_pink}                    # (9. cloth 4 folded)
+  plan: main                # which step list: main (sequence above) or one of plans below (--plan NAME)
+  plans:                    # other step lists, chosen with --plan NAME (workflow and sim)
+    old:                    # the plan before (2026-11-23 evening): outer cloths pulled back, cloth 2 out
+      - {pull: outer_pink, in: 0.28, out: 0.06, press: [0.15, 0.5], min_edge: 0.04, drags: 3}   # 1. pink pulls cloth 1 back
+                                              #    in one big move back towards its arm (its near edge past the tape,
+                                              #    beside the base), curving out a little: easy reach, the camera sees it;
+                                              #    the far half of its side is then free for cloth 2
+      - {pull: outer_blue, in: 0.28, out: 0.06, press: [0.15, 0.5], min_edge: 0.04, drags: 3}   # 2. blue the same with
+                                              #    cloth 4. (Both at once: - together: [<pull 1>, <pull 2>]; tried in
+                                              #    the simulator, the look after lost the cloths near the arms: not yet)
+      - {pull: middle_pink, out: 0.17, press: [0.5, 0.8], straight: true, drags: 3}   # 3. cloth 2 pushed 17 cm out
+                                              #    (into cloth 1's old spot): the zone free for cloth 3's centred fold
+                                              #    Pull options: press: <corner> or [along, across] (0..1), inset: <m>,
+                                              #    min_edge: <m>, straight: true, drags: <n>
+      - {fold: middle_blue}                   # 4. cloth 3 folded in the middle of the zone
+      - {park: middle_blue, to: [0.15, -0.25]}   # 5. its quarter to the blue corner (beside cloth 4)
+      - {fold: middle_pink}                   # 6. cloth 2 pulled back into the zone and folded
+      - {park: middle_pink, to: [0.40, -0.25]}   # 7. its quarter to the blue column, further out (cloth 3's old spot)
+      - {fold: outer_pink}                    # 8. cloth 1 folded
+      - {park: middle_blue, to: [0.12, 0.46], via: [0.12, 0.0]}   # 9. cloth 3's quarter by the pink base for now
+                                              #    (outside the tape), crossing close to the arms, past cloth 1's
+                                              #    quarter in the zone
+      - {park: outer_pink, to: [0.15, 0.27]}  # 10. cloth 1's quarter to the pink column, near the arm
+      - {park: middle_pink, to: [0.33, 0.27]} # 11. cloth 2's quarter to the pink column, further out (through the zone)
+      - {fold: outer_blue}                    # 12. cloth 4 into the zone (the blue side is empty) and folded: its
+                                              #     quarter stays in the zone
+      - {park: outer_pink, to: [0.15, -0.27], via: [0.12, 0.0]}   # 13. cloth 1's quarter to the blue corner, crossing
+                                              #    close to the arms, past cloth 4's quarter
+      - {park: middle_blue, to: [0.15, 0.27]} # 14. cloth 3's quarter back inside the tape: the pink column, near the arm
+    b:                      # cloth 1 pulled back first and folded last; cloth 4 stays; one quarter set aside and back
+      - {pull: outer_pink, in: 0.28, out: 0.06, press: [0.15, 0.5], min_edge: 0.04, drags: 3}   # 1. cloth 1 back
+      - {pull: middle_pink, out: 0.17, press: [0.5, 0.8], straight: true, drags: 3}   # 2. cloth 2 17 cm out
+      - {fold: middle_blue}                   # 3. cloth 3 folded
+      - {park: middle_blue, to: [0.12, -0.46]}   # 4. its quarter set aside by the blue base (outside the tape)
+      - {fold: middle_pink}                   # 5. cloth 2 folded
+      - {park: middle_pink, to: [0.15, -0.27]}   # 6. its quarter to the blue corner
+      - {pull: outer_blue, to: [0.40, -0.02]} # 7. cloth 4 along the far tape to the middle lane
+      - {fold: outer_blue}                    # 8. cloth 4 folded
+      - {park: outer_blue, to: [0.33, -0.25]} # 9. its quarter to the blue column, further out
+      - {fold: outer_pink}                    # 10. cloth 1 folded last (the pink side is empty): its quarter stays
+      - {park: middle_blue, to: [0.15, 0.27], via: [0.12, 0.0]}   # 11. cloth 3's quarter back in: the pink column,
+                                            #     crossing close to the arms, past cloth 1's quarter
+  tidy: false               # after the plan: no pulling of the quarters inside the tape (the round ends there)
+  planners: 3               # planning processes: the sweeps worked out in parallel, before they are needed
+  stop_on_skip: true        # a pull that cannot be done stops the plan (the steps after it need its room)
+  zone_clear: 0.02          # [m] before each fold: another cloth reaching further than this into the zone stops the
+                            # plan (nothing folded onto it)
+  tolerance: 0.06           # a pull is done within this [m] (the first pulls aim further than needed: they stop
+                            # where the arm's reach ends, or when the next drag would not get nearer: drag.min_gain)
+  max_drags: 3              # drags per pull at most
+
+zone:
+  near_x: 0.08
+  turned_near_x: 0.055      # the half-folded cloth turned (300+ mm long now): nearer, its far corners in reach
+  y: 0.0
+
+place:                      # (not used by the round any more: the folded cloth is parked in a corner, park:)
+  centre: [0.30, 0.0]
+  angle_deg: 0.0
+
+park:                       # several cloths: each one folded is pushed to a spot INSIDE the tape (the target zone,
+                            # rules 5.8.1.109: folded cloths completely within the black boundary), the next one then
+                            # folded in the folding square
+  inside_margin: 0.02       # its whole outline at least this [m] inside the tape's inner edge
+  zone_gap: 0.01            # ... and this [m] clear of the folding square (zone: near_x, cloth.side, y)
+  reach: [0.12, 0.36]       # ... within this [m] of the parking arm's base (the drags must reach it)
+  step: 0.02                # spots tried every this [m],
+  corner: [0.20, 0.27]      # ... nearest this first (beside the folding square, in front of the arm; y mirrored for
+                            # blue); was [0.08, 0.29]: half of the folded cloth outside the tape and under the arm
+  gap: 0.02                 # a slot is free when the folded cloth there (and its way there) keeps this [m] from
+                            # every other cloth's outline; folded ones may be piled, never one still to be folded
+  tolerance_m: 0.03         # parked when within this of the spot [m] (any turn): less than inside_margin + the
+                            # spot's slack, so it ends inside the tape
+  exclude_radius: 0.12      # a cloth this close [m] to a parked one is that one: not folded again
+  apart_wait: 3.0           # the cloth being worked on not seen apart from the others: look again this long [s]
+  zone_margin: 0.03         # before a cloth goes into the zone, other cloths within this [m] of the zone are pushed
+  clear_x: [0.20, 0.36]     # ... out to their side, just clear of it (x kept within this, for the arms' reach)
+  clear_tolerance: 0.05     # ... within this [m] of there
+  zone_check_overlap: 0.3   # before every cloth the folding zone is checked: a cloth with at least this share of its
+                            # area inside the zone (grown by zone_margin) is in it: a quarter is parked first, a half
+                            # is finished in rectangle mode (turn, fold2, park) (workflow.py run_cloths)
+  zone_check_tries: 2       # a quarter still in the zone after this many tries to park it: the round stops
+  max_slots: 8              # parking: at most this many spots tried in turn (a spot no drag reaches moves nothing)
+  make_room:                # no corner free (cloths still to be folded on them): the one needing the smallest push
+    step: 0.02              # further from the arms (+x, steps of this [m]) to free a spot is pushed (workflow.py
+    max_shift: 0.25         # make_room), at most this far [m], its centre at most max_out [m] past the tape's
+    max_out: 0.10           # inner far edge less half a cloth (partly over the tape is fine: folded later)
+    extra: 0.02             # pushed this [m] further than just enough,
+    tolerance: 0.02         # ... until within this [m] of there (any turn)
+    tries: 3                # a corner still not free after the push: worked out again and pushed again, this often
+    max_drags: 4            # drags per push at most
+  path_graze: 0.03          # parking: the folded cloth may slide this far [m] over a big cloth's edge on its way
+                            # (the spot itself must be clear)
+  near_overhang: 0.04       # [m] a parked folded cloth may lie this far over the tape's near edge (towards the
+                            # arms; rules v0.8 5.8.1.120: set aside for now): the row at the far tape leaves only
+                            # 190 mm in front of each arm; all pulled fully inside at the end (workflow.py tidy_parked)
+  allow_pile: false         # true: a folded cloth may be parked on top of other folded ones when no spot is free
+  track_jump: 0.20          # following a cloth from look to look: never one farther than this [m] from where it was
+                            # last seen, nor one bigger than drag.merged_factor x a cloth (two seen as one)
+
+motion:                     # how fast the arms move (the round's own; hardware/arm.py MOTION otherwise)
+  travel_speed: 110.0       # moves without the cloth in hand (over a corner, home, lift after a release) [deg/s]
+  travel_accel: 300.0       # ... their speed-up / slow-down [deg/s^2]
+  accel: 100.0               # the speed-up / slow-down of the other moves (their speed: fold_half.speed, drag.speed)
+
+drag:
+  step: 0.01
+  inset: 0.03
+  min_edge: 0.08            # [m] a press point at least this far inside the cloth's outline as seen (its segmented
+                            # region): nearer the edge the finger slid off (a half's top layer off the bottom one).
+                            # One nearer is moved in towards the cloth's middle (the drag shifted with it); the tow
+                            # model still plans from inset (a turn of the 15 cm half needs presses off its centre)
+  bulges: [-0.5, -0.35, -0.2, -0.1, 0.0, 0.1, 0.2, 0.35, 0.5]   # the path shapes tried (all of them again:
+                            # the planner itself takes < 0.1 s; fewer gave drags the arm could not finish)
+  turn_weight: 0.15
+  length_weight: 0.02
+  min_pull: 0.5             # always pulled: the press point on the side the cloth moves towards (cos of at most
+                            # 60 deg between the drag and press point -> the cloth's middle); none reachable: 0
+  turn_min_pull: 0.0        # the turn twists the half: pressed near its end, pulled sideways
+  zone_min_pull: 0.0        # the drag into the folding zone: pulled and turned as before (a corner pressed: the
+                            # big cloth turned square on the way in), not only from the front
+  zone_min_edge: 0.05       # [m] ... its press at least this far inside the cloth (nearer the corner than min_edge)
+  reach: [0.10, 0.40]
+  min_x: 0.03
+  keep_out: 0.10
+  max_drags: 0              # 0: no limit, the drags go on (looking after each) until it is close enough
+  tolerance_m: 0.05         # close enough: within this of the target's centre [m] ...
+  tolerance_deg: 12.0       # ... and turned within this [deg]: no small correcting drags (were 0.02 m, 6 deg)
+  touch: false              # a drag goes straight down to no_contact_depth under the table, no touch by the
+                            # current (it never felt the cloth on a drag: ~1.5 s each for nothing)
+  touch_step: 0.003
+  touch_from: 0.012         # [m] a drag's touch (reading the current) starts this high over the table: down to
+                            # there in one move (the current never felt the cloth over it: 2026-11-23 logs)
+  touch_max: 0.012
+  hover: 0.001
+  approach_height: 0.03
+  speed: 75.0
+  plan_time: 10.0           # [s] at most this long looking for a reachable drag
+  swing_speed: 75.0         # [deg/s] plan B's sweeps (swing): slower, the cloth is not crumpled
+  turn_min_edge: 0.03       # [m] the turn's press: at least this far inside the half (near its edge: it twists)
+  overshoot: 0.03           # [m] every drag carried on this much past its end: the cloth slips behind the finger
+                            # (the middle cloths stopped short and took a few goes)
+  merged_factor: 1.35       # what is seen bigger than this x a cloth's side: cloths touching, seen as one: stop
+  no_contact_depth: 0.008   # no contact felt by the current down to touch_max: drag as if the table were this much
+                            # [m] under where the model has it (pressed into the cloth), not skip the drag
+  miss_m: 0.015             # a drag after which the cloth moved less than this [m] ...
+  miss_deg: 4.0             # ... and turned less than this [deg] missed it (the finger slid over it): the same drag
+                            # again (workflow.py drag_step, drag.py deeper), and again while it keeps missing:
+  miss_step: 0.03           # ... the press point this much [m] further into the cloth per miss in a row (to its centre
+                            # at most), the same path shape from there,
+  miss_press_step: 0.002    # ... pressed this much [m] deeper per miss ...
+  miss_press_max: 0.006     # ... at most this much deeper,
+  miss_speed: 75.0          # ... and dragged at this speed [deg/s] (speed otherwise)
+  under_arm_mm2: 1500.0     # the cloth (grown by under_arm_grow [m]) touching more than this [mm^2] of what an arm
+  under_arm_grow: 0.02      # hides: partly under it. Not at home: that arm goes home and it is looked at again; at
+                            # home: the other arm drags first (pulls it out from under)
+
+fold:
+  inset: 0.020              # the fixed finger 2 cm in from the corner along the side edge ...
+  inset_across: 0.020       # ... and 2 cm in from that edge
+  mask_smooth: 0.015        # the corners from the segmented region alone: its mask opened with a disc this wide
+                            # [m] (light glare's bumps go), then the four outline points enclosing the most area
+  peak_window: 0.15         # at the peak the far corners are the outline's corners nearest the first look's ones,
+                            # within this [m] (the cloth may have shifted a lot) ...
+  held_radius: 0.08         # ... not within this [m] of a carried corner (the flap held up is in the mask too)
+  roll_180: true            # the wrist turned 180 deg for the fold grip: the fixed finger on the corner, the moving
+                            # jaw outside (without it the real arms put the fixed finger outside and the jaw on it)
+  corner_hover: 0.003       # workflow --corners: the fingers stop this high [m] over the cloth at the corners
+  open_cmd: 60.0            # the gripper this open (0-100) going onto the corner: the moving jaw ~2.2 cm outside
+                            # the cloth's edge with the fixed finger 2 cm in (~1.2 cm at 3 cm; 70 needed at 4 cm)
+  press_depth: 0.006        # pressed this far past the contact (the jaws in the cloth) ...
+  press_dwell: 0.15          # ... and held still this long [s] before closing
+  close_speed: 50.0         # the gripper closes this fast [0-100 per s]
+  grip_closed_below: 12.0   # the jaws close ALL THE WAY on a cloth (no stop on the gripper's current): shut on the
+                            # cloth = standing still at or below this (0-100). Still more open than this and not
+                            # moving: jammed on the table, then the arm comes up 2 mm at a time ...
+  grip_lift_max: 0.008      # ... at most this far [m], the jaw closing on
+  grip_squeeze: 6.0         # held this much (0-100) tighter than where the jaws met
+  grip_timeout: 3.0         # the close gives up after this long [s]
+  grip_dwell: 0.15           # held closed this long [s] before moving
+  place_back: 0.015         # [m] the held corner put down this far short of the far corner (back along the side
+                            # edge, towards the arms' side it came from): the folds overshot it a little
+  lift_first: 0.02          # then straight up this far [m] ...
+  lift_speed: 25.0           # ... this slowly [deg/s], then the arch
+  open_time: 0.3
+
+# fast_fold    ONE arm folds one cloth in half in a single non-stop move (games/cloth_folding/fast_fold.py;
+#              python run_game.py cloth_folding fast-fold). The grip itself (approach_height, press_depth, press_dwell,
+#              close_speed, grip_dwell, open_cmd, open_time, lift, max_tilt_deg) is fold_half's and fold's above.
+# sam        the learned model in this round's perception: SAM (Segment Anything; MobileSAM, run by Ultralytics on
+#            this computer). Colour finds where each cloth is; SAM, given the box round it, gives the cloth's outline,
+#            from which its corners and its state are fitted (src/perception/cloth/sam.py).
+sam:
+  enabled: true             # false: no SAM at all
+  use: background           # background: SAM runs beside the looks in a process of its own, every `period`
+                            # seconds, as a check of the colour's outlines: no look and no fold waits for it
+                            # (in every look it took the processor from the planners: a second fold planned
+                            # in 79-84 s). outline: in every look, the corners fitted to SAM's outline
+  period: 10.0              # [s] background: a check at most this often
+  weights: models/mobile_sam.pt   # in this folder (40 MB). Not there: the colour outlines, and the terminal says so
+  min_iou: 0.6              # SAM's outline is used when it overlaps the colour's region at least this much (and is
+                            # 0.7 - 1.4 x its area); else that cloth keeps the colour's outline
+  box_margin_mm: 10.0       # the box given to SAM is the region's, this much wider all round
+  device: null              # null: the GPU when there is one; "cpu" to keep it off the GPU
+
+#              "Left" / "right" are seen from the arms looking out over the table (left: TABLE +y, the pink side).
+fast_fold:
+  arm: follower_pink        # the arm that folds (--arm); the other one stays at home
+  corner: outer             # (left until 2026-11-26 18:30: blue's fold, not the mirror of pink's, kept being refused)
+                            # the near corner it takes, so the way the cloth is folded over: left or right (seen from
+                            # the arms looking out: left is TABLE +y, the pink side): BOTH arms fold the same way;
+                            # outer: each arm its own side (pink left, blue right: mirrored folds, as before)
+  # where the cloth is folded: where it lies (at the far edge of the taped square too, turned or not). It is not
+  # dragged anywhere unless asked (--pull)
+  pull_first: true          # every cloth is dragged in front of its arm before the first fold (folded from far out
+                            # the grip was less accurate); false (--no-pull): folded where it lies
+  pull_straight: true       # that drag is ONE straight line back towards the arms' side and nothing more: no squaring
+                            # up, no check, no second drag; the cloth is then folded where it lies, first time.
+                            # false: the drag planner squares it up in place (tolerance, max_drags below)
+  pull_near_edge_by_arm:    # ... this arm's own value instead. Blue grabs the corner towards the table's middle and
+    follower_blue: 0.07     # (0.09 while blue folded left; mirrored now: as pink)
+                            # puts it down beside its own base: at 0.07 its fold was refused by 1-3 mm ("the gripper
+                            # would come within 4 mm of the arm's own base", 2026-11-25) and the cloth was left
+  duration_by_arm:          # the swing's time [s] for this arm instead of duration below: blue's swing turns its
+    follower_blue: 2.5      # (2.8 while blue folded left; mirrored now: as pink)
+                            # joints further (it trailed its commands by 22 deg at 2.5 s; pink 16 deg)
+  pull_near_edge: 0.07      # ... until the cloth's near edge is this far [m] inside the tape's inner near edge, for
+                            # both arms (planned 2026-11-25: nearer than 0.07 the grabbed corner comes right beside
+                            # the arm's base and the fold is refused: pink at 0.015 pulled it too far back);
+                            # null: near_edge / near_edge_inner below
+  pull_outward: 0.05        # ... and in that same straight line this far [m] OUTWARDS (pink to its left), so the two
+                            # inner cloths lie further apart in the middle; 0: dead straight back
+  pull_outward_by_arm:      # ... this arm's own value instead. Blue: none. Its fold puts the corner down beside its
+    follower_blue: 0.05     # (0 while blue folded left; mirrored now: as pink)
+                            # own base; pulled 3 cm outwards the gripper came within 3-5 mm of the base there and
+                            # the fold was refused (2026-11-26 15:15, 15:28). Pink has 4-8 cm to spare
+  press_reach: 0.43         # [m] the arm presses a cloth at most this far from its base; further out a drag is
+                            # refused at once, and a pull takes the cloth by its part nearest the arm
+  outer_y: 0.18             # a cloth brought in from the side ends with its middle this far [m] from the table's
+                            # middle line (where the inner cloth was folded), not in front of the arm's base: its
+                            # outer corner then lies 5 cm clear of the quarter parked beside it; null: the base's line
+  second_corner: inner      # the SECOND cloth of each arm (pulled in from the side) is folded from its corner towards
+                            # the table's middle (pink: bottom right, blue: bottom left): its outer corner lies beside
+                            # the cloth parked there. outer: as the first cloth
+  second_outer_y: 0.20      # ... and is brought in with its middle this far [m] from the table's middle line
+  pull_first_back: 0.10     # a cloth too far out for the sideways drag is first pulled straight back, up to this far
+  pull_two_legs: true       # a cloth far to the side (below) is pulled in TWO straight drags: sideways to in front
+                            # of the arm, then straight back (one slanted drag left it lying cornerwise)
+  pull_back_lead: 0.15      # ... the second of them pressed this far [m] in from the cloth's near edge: 0.15 = its
+                            # middle (0.07, near the edge, lost the cloth: it does not lie exactly where the first
+                            # drag is taken to have left it)
+  pull_sideways_over: 0.15  # ... and, in the same straight line, sideways to in front of the arm when the cloth lies
+                            # more than this [m] to the side of there (the outer cloth after its sweep)
+  pull_tries: 99            # (3 until 2026-11-27: it keeps trying; it stops only when two pulls in a row could not
+                            # move the cloth)
+                            # a cloth that cannot be folded where a pull left it (not seen lying flat, out of reach,
+                            # too close) is pulled again, up to this many pulls in all, the later ones straight to
+                            # in front of the arm; then it is left
+  pull_lead: 0.07           # ... pressed this far [m] in from the cloth's near edge, on its centre line
+  pull_min: 0.03            # ... not done when it would move the cloth less than this [m]
+  pull_if_unreachable: false  # true: a cloth the arm cannot fold where it lies is dragged into place once and planned
+                            # again; false: it is left alone and the run says "cannot plan"
+  fit_to_reach: true        # a cloth lying far from the arm is folded where it lies all the same: the wrist tips out
+                            # as early as the reach asks (not in the slow rise from straight down), and the mid point
+                            # is pulled in towards the grabbed corner so that the held corner ...
+  swing_reach: 0.42         # ... stays within this [m] of the arm's base on the way (further out the stretched arm
+                            # creeps: the swing must not stall), pulled in ...
+  fit_min: 0.4              # ... to at most this share of the way from the grabbed corner to fast_fold.mid's point.
+  self_clearance: 0.005     # a fold that brings the gripper within this [m] of the arm's own base or shoulder (the
+                            # cloth right beside the arm) is not done: "cannot plan", lay it a hand further out
+  fit_slower: 1.25          # a swing the slow rise does reach, but taking more than this x duration (the arm
+                            # stretched out, creeping), is planned with the early tilt too and the quicker one taken
+                            # (fit_to_reach false: only the swing exactly as fast_fold.mid puts it, else "cannot plan")
+  # the pull: the cloth dragged towards the arm (the round's drag planner, this arm only) until it lies ...
+  near_edge: 0.015          # ... its near edge this far [m] inside the black tape's inner near edge,
+  near_edge_inner: 0.08     # ... (this far instead for the arm that grabs the corner towards the table's middle: blue
+                            # folding left, pink folding right. Planned 2026-11-25: at 0.015 blue's left fold comes
+                            # within 4 mm of its own base, from 0.08 it plans all across its side),
+  y_inner: 0.10             # ... and its centre this far [m] from that arm's base line towards the table's middle,
+  side_edge: 0.015          # ... at least this far [m] inside the side tape,
+  y: null                   # ... its centre at this TABLE y [m]; null: in front of the arm's base (then moved in by
+                            # side_edge: pink 0.211, blue -0.211), its edges along the tape
+  tolerance: [0.02, 8.0]    # close enough [m, deg]: no (more) drags
+  max_drags: 3              # at most this many drags; then it is folded where it lies, if the arm reaches
+  # the grip: straight down on the corner, the jaws along the cloth's diagonal (45 deg to both edges)
+  grip_max_tilt: 45.0       # [deg] a corner out of reach straight down (~31 cm from the base) is gripped tipped out,
+                            # as little as reaches, up to this; the swing then starts from that tilt
+  inset: 0.028              # the fixed finger's middle this far [m] inside the corner along the diagonal (2 cm in from
+                            # both edges); the moving jaw past the corner's tip
+  # the swing: the held corner S -> M -> E, one timed move. The corners numbered 1-4 anticlockwise seen from above with
+  # the arms at the bottom, 1 the grabbed one (S): 2 the other near corner, 3 the far one across, 4 the far one on the
+  # arm's side. M is always measured from 3 (mid below)
+  end_corner: near          # where the held corner 1 is put down (E): near: corner 2 (1 -> 3 -> 2); far: corner 4
+                            # (1 -> 3 -> 4, the fold before 2026-11-24)
+  mid:                      # the mid point M, measured from the far corner on the OTHER side ("top right"):
+    down: 0.08              # ... this far [m] back along the side edge (towards the arms),
+    across: 0.08            # ... this far [m] along the far edge (towards the arm's side),
+    up: 0.11                # ... this high [m] over the table
+  blend: 0.15               # the bend at M rounded: the path leaves the straight line this far [m] before M and joins
+                            # the next one this far after it (it passes about 0.4 x this from M); 0: a sharp corner
+  end_drop: 0.11            # from M the held corner goes to the point this high [m] straight over E, then straight
+                            # down onto E (it does not slant down into E and land short); null or 0: M -> E in one
+                            # slanted line (the old path)
+  end_blend: 0.01           # the bend over E rounded this much [m]: small, so the last leg is straight down
+  end_past: 0.0             # the held corner put this much further [m] out past E, along the side edge away from the
+                            # arm (+: it lands short; -: it goes too far); 0.01 = 1 cm
+  end_above: 0.01           # at E the held corner stops this far [m] over the folded cloth, then the jaws open
+  path_step: 0.004          # the path's poses are this far apart [m]
+  tilt_end: null            # the gripper's tilt from straight down at E [deg], rising smoothly from 0 at S (the arm
+                            # reaches E only tipped out); null: the middle of the tilts that reach (30..max_tilt_deg)
+  jaws: table               # table: the jaws stay along the diagonal all the way (the wrist's roll turns as the arm
+                            # swings); arm: they turn with the arm (the roll hardly moves)
+  motion:                   # the fast fold's own speeds for the moves AROUND the fold (over the corner, lifts, home,
+                            # drags), instead of the round's quick ones (motion 110 / 300 / 100, drag.speed 75):
+    travel_speed: 45.0      # moves without the cloth in hand [deg/s] (30 / 90 until 2026-11-25: lining up over a
+    travel_accel: 135.0     # corner, up to 220 deg of wrist turn, took 6-8 s. 60 / 180 with a 15 deg lag was tried
+    travel_max_lag: 8.0     # the same day: a gripper touched the table lining up for the second fold. These moves
+                            # end low over the cloth, so the arm is kept within 8 deg of its planned path)
+    accel: 60.0             # the other moves' speed-up / slow-down [deg/s^2]
+    drag_speed: 20.0        # drags [deg/s]
+    home_speed: 90.0        # back to the home pose [deg/s] (200 / 600 until 2026-11-25: faster than the arm follows,
+    home_accel: 200.0       # so the path kept stopping to wait for it: stop-go. 90 / 200 is the pour's smooth "max")
+    home_max_lag: 15.0      # going home, the path waits only when the arm is this far behind it [deg] (the pour's)
+  duration: 2.5             # (1.5 until 2026-11-25: too quick, the arms trailed their commands by 22-23 deg)
+                            # the swing's time [s] (--duration): larger is slower. Try 3.0 first to watch it
+  path_accel: 2.5           # the held corner speeds up from S and slows into E by at most this [m/s^2]
+  max_joint_speed: 180.0    # no joint faster than this [deg/s] ...
+  max_joint_accel: 1200.0   # ... and the bend at M taken no faster than this lets each joint follow [deg/s^2]: where
+                            # these do not allow `duration`, the swing takes longer (the plan says so)
+  rate: 50.0                # commands per second during the swing
+  max_step_deg: 30.0        # LeRobot's limit on one command's step from where the arm is (15 deg otherwise), for the
+                            # swing only: a fast joint trails its commands by more than 15 deg would allow
+  settle: 0.25              # at E the arm is given this long [s] to arrive before the jaws open
+  # the second fold, half -> quarter, with the same arm (fast_fold.py fold_quarter): the middle of the half's short
+  # edge nearest the arm is gripped, lifted straight up, the camera looks again at the top, a straight line down onto
+  # the far edge's middle. The grip and the path are the round's fold2 (fold_half, fold, fold2 above: inset,
+  # press_depth, lift_first, lift_height, lift_min, pause, peak_window, place_above, place_back, speed ...): a key
+  # put here is used instead for this fold only (e.g. lift_height: 0.15)
+  both:                     # --arm both: each arm folds the cloths in front of it (nearer its base than the other's),
+                            # at the same time, never waiting for the other: all its flat ones to a half (nearest
+                            # first), then all its halves to a quarter (fast_fold.py run_both, arm_worker)
+    max_cloths: 4           # at most this many cloths per arm per stage
+    retries: 99             # (2 until 2026-11-27: it keeps trying)
+                            # a fold that failed (a missed grip: the cloth still lies flat; a move that did not
+                            # arrive) is tried again this many times for that cloth before it is left
+    warm_up: 12.0           # before the first move (arms at home): wait at most this long [s] for each arm's
+                            # planning process to load and for the camera's first look, so nothing loads while
+                            # the arms move
+    # the start row (four cloths side by side, sticking to one another): before any fold each arm sweeps its OUTER
+    # cloth out of the way, as the round's plan B did (layout.sequence swing): always, no planner, no check. Its
+    # inner cloth is then folded fully (half, quarter), and last the outer one is pulled in front of the arm and folded
+    apart_swing: 0.0        # the arc round the arm's base [deg], outwards; 0: no such step (2026-11-26: the cloths lie
+                            # straight with room, the outer one stays where it is and is folded last). 25 as before
+    apart_lead: 0.10        # pressed this far [m] in from the edge the cloth moves towards (it pulls, not pushes)
+    apart_radius: 0.37      # ... at most this far [m] from the base (further out the arm cannot follow the arc)
+    apart_lift: 0.15        # after the sweep the arm lifts straight up this high [m] over the table (was 0.10: it
+                            # caught the cloths on the way across), crosses over at that height to straight over
+                            # its inner cloth's press point, and comes down there (no home in between)
+    apart_speed: 30.0       # [deg/s] slow: the cloth is not crumpled
+    # after its sweep the arm does not go home: straight on to its inner cloth's pull back. A finished quarter is
+    # moved out of the way in one straight drag to a spot between the two arms' bases (outside the tape is fine):
+    park: [[0.15, 0.48], [0.31, 0.46]]   # [x, |y|] TABLE [m] of each arm's first and second quarter (y on its own
+                            # (the first was [0.15, 0.45] until 2026-11-26: 2 cm from the outer cloth still lying there)
+                            # side): on the OUTER side of the arm, outside the tape (2026-11-26; between the arms
+                            # until then: [[-0.01, 0.08], [-0.01, 0.08]]). The middle stays free for the outer
+                            # cloth to be pulled in, and no folded corner lies where the next fold is made.
+                            # []: the quarter stays where it was folded
+    park_route: back_first  # how it gets there. back_first: straight back to the spot's x, then sideways (the lane
+                            # between the arm's base and the outer cloth still lying beside it is ~18 cm wide: a
+                            # straight line there would cross that cloth's corner); direct: one straight drag
+    # (x 0.12 for an afternoon: the lane ran 12 cm from the arm's own base and the arm jammed against itself.)
+    # Only a quarter that is in the way of the outer cloth is parked. The LAST quarter stays where it was folded,
+    # and at the end the parked one is brought back INTO the area (the cloths must end inside the tape):
+    return: true            # false: the parked quarter stays outside
+    return_over_middle: 0.03   # its place may lie this far [m] past the table's middle line
+    return_reach: 0.38      # ... and at most this far [m] from the arm's base
+    nudge_outer: 0.04       # [m] before the first quarter is parked, the outer cloth is moved this much further
+                            # away from the arms' side: the quarter passes right beside it and caught it. 0: not
+    return_lead: 0.03       # the quarter brought back is pressed this far [m] in from its edge facing the arena
+    park_speed: 45.0        # [deg/s] a finished quarter is dragged to its spot this fast (the pulls: drag_speed 20)
+    start_stagger: 5.0      # [s] the second arm (blue) starts this long after the first: the folds are mirrored, both
+                            # first folds end at the table's middle ~10 cm apart, and started together the two
+                            # grippers were there at the same moment. Only at the start; 0: together
+    park_lead: 0.08         # ... pressed this far [m] in from the quarter's edge towards the spot: 0.08 = its
+                            # MIDDLE (0.04, near the edge, lost it on the L: back, then sideways)
+    plan_in_process: true   # each arm's folds are planned in a process of its own: planned in the arms' threads, one
+                            # arm's planning froze the other arm's moves for up to ~0.7 s at a time (mid glide)
+    pull_in_after: true     # a flat cloth an arm cannot fold where it lies (an outer one) is not left: once the ones
+                            # it can fold are done it is dragged in front of the arm and folded there
+    exclude_radius: 0.10    # [m] a cloth this close to one the arm finished or gave up is that one: not taken again
+  quarter:
+    max_near_edge: 0.24     # a half up to this wide [m] gets its second fold (the round's fold2: 0.22), and its
+    min_long_ratio: 1.2     # long side at least this many times its short side (was 1.3): a first fold that came
+                            # out a little crooked or open is still folded on
+    enabled: true           # false (--half-only): the first fold only
+    pull_first: false       # true: always drag the half into place before the second fold
+    pull_if_unreachable: true   # a half the arm cannot fold where it lies (folded far out, its far edge is out of
+                            # reach) is dragged closer once and planned again; false: left alone, "cannot plan"
+    # where the half is dragged then: its long side pointing away from the arms (its short edge along the tape) ...
+    near_edge: 0.04         # ... its near edge this far [m] inside the tape's inner near edge (null: near_edge above;
+                            # with offset 0.10: 0.015-0.04 plan, 0.07 puts the far edge out of reach),
+    offset: 0.12            # ... its centre line this far [m] from the arm's base line, towards the table's middle:
+                            # as near in front of the arm as works (planned 2026-11-25, both arms: 0 and 0.05 fail,
+                            # the grip too close to the base: up only 4-5 cm, the gripper into the shoulder; 0.10
+                            # goes up 18 cm, 33-35 mm clear of the base; 0.17 put pink's and blue's halves <1 cm
+                            # apart in the middle when both fold at once),
+    tolerance: [0.05, 15.0] # ... close enough [m, deg] (was 0.03, 10: too picky),
+    max_drags: 2            # ... at most this many drags, then it is folded where it lies (was 5),
+    pull_retries: 99        # (1 until 2026-11-27: as often as it takes; a half that cannot be moved is left)
+                            # ... and only when the plan is refused there, dragged again, this many times more
+    # the grip and the moves of this fold only (fold_half / fold otherwise):
+    inset: 0.04             # the fixed finger this far [m] inside the half's edge (fold: 0.02). The half is seen
+                            # 315-330 mm long, not 300: its near edge is really ~1-1.5 cm further in than seen, so at
+                            # 2 cm the finger came down on the edge or off it and the grip missed
+    open_cmd: 75.0          # ... and the jaws this open for it (fold: 60), the moving jaw still outside the edge
+    contact_ma: 25.0        # this fold's touches stop going down when an arm motor's current has risen this much [mA]
+                            # twice running (fold_half.contact_ma 60 was never reached: on the table the rise is
+                            # 25-32 mA, moving freely up to ~20); the first fold's touch is not changed
+    press_dwell: 0.3        # held pressed this long [s] before closing
+    press_depth: 0.004      # pressed this far [m] past where the table is felt (contact_ma below) ...
+    press_max: 0.016        # ... and with no contact felt, down to this far [m] under where the model has the table.
+                            # (0.026 on 2026-11-25: the arm met the table ~15 mm earlier and kept driving into it,
+                            # its current rose and it could not lift from there)
+    speed: 30.0             # [deg/s] up to the top and down onto the far edge (fold_half.speed: 55)
+    lift_speed: 12.0        # [deg/s] the first lift off the table (fold.lift_speed: 25)
+    straight: true          # a half that has to be moved is moved in ONE straight line to its spot (near_edge and
+                            # offset above), no planner, no squaring up. false: the drag planner (tolerance)
+    lead: 0.05              # pressed this far [m] in from the half's edge it moves towards
+    self_clearance: 0.0     # this fold is done as long as the gripper's model does not actually overlap the arm's own
+                            # base (fast_fold.self_clearance 5 mm otherwise: blue's half 3 mm clear was refused and
+                            # moved again and again)
+    quick_reach: true       # how far short of the far edge the arm must put the edge down is found with a quick
+                            # reach test (a fraction of a second a try, not 5-15 s); false: the full search only
+    place_back_max: 0.135   # (0.06, then 0.10 until 2026-11-26 21:40: blue's half, lying a little turned, was in
+                            # reach only from 10.5 cm short, and was left)
+                            # the far edge out of reach where the half lies: the held edge is put down up to this
+                            # far [m] short of it instead (fold.place_back 0.015 otherwise) and the half is NOT
+                            # moved; only when even that does not reach is it dragged closer
+    lift_min: 0.06          # (was 0.09)
+                            # straight up at least this high [m] over the table (fold2's 0.12 for two arms): where the
+                            # first fold leaves the half, about 10 cm beside the arm's base line, the arm goes
+                            # straight up only ~10 cm; lower than this the half is brought closer first
+
+fold1:
+  min_near_edge: 0.22       # the two near corners closer than this [m]: the cloth is not lying flat: fold1 stops
+  arch_height: 0.08
+  arch_peak: 0.62
+  arch_width: 4.0
+  place_above: 0.03
+
+fold2:
+  path: fillet              # the way from the top onto the far edge. fillet: level away from the top, then the
+                            # corner rounded off and straight down (where the arm cannot reach that: the line);
+                            # lift: one straight line from the top down onto the far corners
+                            # (found best by teleop); "arch" = fold1's bell (arch_height, arch_peak, arch_width)
+  fillet_radius: null       # [m] the rounding's radius; null: as big as fits (one quarter arc top -> far edge)
+  lift_height: 0.19         # (0.18 until 2026-11-26)
+                            # up to this [m] over the table (~2/3 of the 300 mm cloth's length) ...
+  lift_min: 0.12            # ... or as high as the arm reaches, but at least this (else fold2 is not planned)
+  max_near_edge: 0.22       # the two corners taken more than this [m] apart: the long side faces the arms (the
+                            # turn did not happen): fold2 does not fold
+  arch_height: 0.095        # higher than fold1's; pointing down the arms reach ~14 cm TCP height over the cloth
+  arch_peak: 0.72
+  arch_width: 6.0
+  place_above: 0.008

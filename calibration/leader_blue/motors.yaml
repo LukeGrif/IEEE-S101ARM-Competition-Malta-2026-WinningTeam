@@ -1,0 +1,11 @@
+# LeRobot motor calibration of leader_blue (each motor's id, drive mode, homing offset and range).
+# A copy of LeRobot's own file /home/cris/.cache/huggingface/lerobot/calibration/teleoperators/so_leader/leader_blue.json; LeRobot reads that one, not this.
+# python 02_calibrate.py sync pull   copies LeRobot's file here (after `python 02_calibrate.py motors`)
+# python 02_calibrate.py sync push   copies this back to LeRobot's folder (e.g. on a new computer)
+
+shoulder_pan: {id: 1, drive_mode: 0, homing_offset: -1556, range_min: 782, range_max: 3364}
+shoulder_lift: {id: 2, drive_mode: 0, homing_offset: -1578, range_min: 848, range_max: 3253}
+elbow_flex: {id: 3, drive_mode: 0, homing_offset: -1411, range_min: 836, range_max: 3048}
+wrist_flex: {id: 4, drive_mode: 0, homing_offset: -1237, range_min: 859, range_max: 3173}
+wrist_roll: {id: 5, drive_mode: 0, homing_offset: 97, range_min: 0, range_max: 4095}
+gripper: {id: 6, drive_mode: 0, homing_offset: 1823, range_min: 2040, range_max: 3232}

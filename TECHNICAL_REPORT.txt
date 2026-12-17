@@ -1,0 +1,64 @@
+TECHNICAL REPORT                                                              (rule 5.4.1.10 h)
+Team INDIARM - IEEE Global Robot Championship 2026, Robot Arm AI Challenge
+=================================================================================================
+Each game's own README.txt says how it runs and how it works; its training-notes/README.txt covers the model, the
+dataset and the training. This report is the team's account of why it was built this way.
+
+
+1. THE SYSTEM IN SHORT
+----------------------
+  ...
+
+
+2. DESIGN DECISIONS
+-------------------
+  2.1  Perception (the camera, the trained model, positions from the outlines)
+       ...
+  2.2  Decision (which arm does what, the order of a round)
+       ...
+  2.3  Manipulation (grasps, inverse kinematics, paths, the gripper's current)
+       ...
+  2.4  Calibration (motors from the hard stops, the camera from the tape, the arms from the camera)
+       ...
+
+
+3. DEVELOPMENT PROCESS
+----------------------
+  3.1  Teleoperation first: if we can do it by hand, the arms can do it
+       ...
+  3.2  Data collection, labelling and training
+       ...
+  3.3  Testing on the real arms
+       ...
+
+
+4. THE GAMES
+------------
+  4.1  Game 1, Pick and Place (Rounds 1-3)
+       ...
+  4.2  Game 2, Round 1 - Pouring
+       ...
+  4.3  Game 2, Round 2 - Folding
+       ...
+  4.4  Final - Tower Construction Duel
+       ...
+
+
+5. CHALLENGES
+-------------
+  ...
+
+
+6. LIMITATIONS
+--------------
+  ...
+
+
+7. OUR ORIGINAL CONTRIBUTIONS
+-----------------------------
+  ...
+
+
+8. THIRD-PARTY WORK AND TOOLS
+-----------------------------
+  See README.txt, "Third-party models, datasets and software".

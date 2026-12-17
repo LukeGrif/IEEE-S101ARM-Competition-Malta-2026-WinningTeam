@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# What a run writes (pictures, logs, graphs)
+outputs/
+
+# What training makes from data/yolo_pouring (the ROI crops, the train / val split, data.yaml with this PC's paths)
+Game_*/data/*/images_roi/
+Game_*/data/*/labels_roi/
+Game_*/data/*/dataset/
+Game_*/data/*/data.yaml
+# New training runs; the run the submitted weights come from is copied to training-notes/run/
+Game_*/training-notes/runs/
+# Model weights downloaded by the tools (the pre-trained YOLO start, SAM for labelling); models/pouring.pt IS in git
+yolo11n*.pt
+sam_b.pt
+
+# Temporary files written while saving config atomically
+*.tmp
+*.bak
+
+# LeRobot's calibration file of each follower, made from calibration/<arm>/motors.yaml by core/arms.py every time it
+# differs (the committed motors.yaml is the calibration: nobody's own file is used)
+calibration/*/lerobot/

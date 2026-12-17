@@ -1,0 +1,49 @@
+"""Fine joint offsets of the SO-101 followers: software corrections on top of LeRobot's motor calibration.
+
+Each follower's offsets are in config/calibration/<arm>/joint_offsets.yaml (degrees; true angle = LeRobot reading +
+offset). An arm without a file has zero offsets.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+from core import config
+from core.paths import arm_calibration_dir
+
+ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+FILE_NAME = "joint_offsets.yaml"
+
+
+def own_offsets_file(arm: str | None) -> Path | None:
+	"""Where `arm`'s offsets are kept: config/calibration/<arm>/joint_offsets.yaml (None for no arm)."""
+	return None if arm is None else arm_calibration_dir(arm) / FILE_NAME
+
+
+def _zeros() -> dict[str, float]:
+	return {name: 0.0 for name in ARM_JOINTS}
+
+
+def load_fine_joint_offsets(path: str | Path | None = None, *, arm: str | None = None) -> dict[str, float]:
+	"""The offsets in degrees by joint, from `arm`'s file (or `path`); zeros when there is no file. Re-read when the
+	file changes."""
+	file_path = own_offsets_file(arm) if arm is not None else (Path(path) if path is not None else None)
+	if file_path is None or not file_path.is_file():
+		return _zeros()
+	values = (config.load(file_path, {}) or {}).get("joint_offsets_deg", {}) or {}
+	offsets = {name: float(values.get(name, 0.0)) for name in ARM_JOINTS}
+	invalid = [name for name, value in offsets.items() if not math.isfinite(value)]
+	if invalid:
+		raise ValueError(f"{file_path}: fine joint offsets must be finite degrees; invalid: {invalid}")
+	return offsets
+
+
+def correct_joint_position_deg(joint_name: str, raw_position_deg: float, arm: str | None = None) -> float:
+	"""Map a LeRobot joint reading to the corrected logical angle."""
+	return float(raw_position_deg) + load_fine_joint_offsets(arm=arm).get(joint_name, 0.0)
+
+
+def motor_position_deg(joint_name: str, corrected_position_deg: float, arm: str | None = None) -> float:
+	"""Map a corrected logical target back to the LeRobot motor coordinate."""
+	return float(corrected_position_deg) - load_fine_joint_offsets(arm=arm).get(joint_name, 0.0)

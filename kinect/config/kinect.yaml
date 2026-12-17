@@ -1,0 +1,7 @@
+# The Kinect observer's settings (src/perception/kinect_observer.py). Where the Kinect stands and its point cloud
+# crop are calibration: ../calibration/kinect_mount.yaml, written by calibrate_kinect.py.
+#
+# block    the tower's cubes: edge length [m] (how many blocks a tower's height is)
+
+block:
+  size: 0.030

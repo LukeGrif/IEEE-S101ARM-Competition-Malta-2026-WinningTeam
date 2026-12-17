@@ -1,0 +1,76 @@
+# How the gripper takes each kind of object (the YOLO class names of config/perception.yaml). Read by
+# planning/pick_planner.py (grasp_settings); the squeeze by state_machine/arm_worker.py.
+#
+# postures          the grasps to try, in order: horizontal (level, from the side) and/or down (top-down);
+#                   auto = level first, top-down first within --close-radius of the arm's base (the game's default)
+# min_finger_cover  top-down grasps: at least this much of the object's height between the fingers [m]; a higher
+#                   grasp point is not used (only the top of the object would be held)
+# squeeze           how far the gripper keeps closing past where it stopped on the object (0-100 units)
+# faces             an object with parallel faces every this many degrees (a cube: 90): with its angle from the
+#                   camera, a top-down grasp closes the jaws square to a pair of faces; across a corner only when the
+#                   object has room to turn into the jaws. null: any angle (round or no parallel faces)
+# fixed_finger_on_face  with faces: the FIXED finger lies flat on one face and the moving one closes on what is
+#                   opposite it (a pentagonal prism, faces 72: the opposite corner); one wrist roll per face, the one
+#                   needing the least turn first. Top-down grasps only (a level grasp's jaws follow the reach)
+# level_over_top    an object too short for a level grasp below its top may still be grasped level with the grasp
+#                   point over it, as the last resort (a level grasp reaches ~42 cm, top-down ~35 cm)
+# drop_posture      the gripper over the bin at release: level (from its side: an object picked top-down is turned
+#                   level on the way, the release point aimed so it lands in the bin), pick (as it was picked) or
+#                   down; the other one when that has no plan
+# level_jaws_at_drop over the bin, before the release, the wrist turns back so the jaws are as at the start (wrist
+#                   roll -90 deg as in the home pose, or +90: the two jaws side by side, level with the table), when
+#                   they are not already (behaviour tree: "jaws level?" / "turn the wrist level"). Always: with no
+#                   room to turn over the bin it turns after the lift, or 5 / 10 cm higher (planning/pick_planner.py
+#                   LEVEL_TURN_PLACES), and a plan that cannot turn it is refused (another grasp is tried); never
+#                   released with the jaws turned. false: released with the wrist as it was carried
+# touch_table       [m] the grasp goes so low that the fingertips are this far BELOW the table top: they press onto
+#                   the table before the jaws close (the gripper may touch the table on the way down and up; the
+#                   other heights are tried after it). null: the fingers stay --clearance above the table
+# touch_table_arm   with touch_table: during that grasp's descent and lift the WHOLE arm may touch the table (the
+#                   wrist and forearm of a far, low grasp), not only the gripper. false: only the gripper
+#
+# An entry <shape>_<size> (cube_small, ...) adds to <shape>'s for that size only.
+# level_open_extra_mm  a LEVEL (side) grasp opens the fingertips this much wider than the object's opening (the
+#                   planner checks those jaws); top-down grasps as before. null: the same opening for both
+# A shape not listed uses `defaults`. --pick-posture level on the command line still means level only.
+
+defaults:
+  postures: auto
+  min_finger_cover: 0.012
+  squeeze: 2.0
+  faces: null
+  level_over_top: true
+  drop_posture: level
+  level_jaws_at_drop: true
+
+objects:
+  cylinder:
+    # Round: flat jaws touch it along two lines; held only near its top it rolls out sideways or tips. Level grips
+    # it round the middle; top-down only with most of it between the fingers, and a firmer squeeze.
+    postures: [horizontal, down]
+    min_finger_cover: 0.03
+    squeeze: 4.0
+  hexagonal:
+    # The rules' "hexagonal prism", really a PENTAGONAL prism: no two faces are parallel, so a top-down grasp puts the
+    # fixed finger flat on one face (the camera measures the faces' angle) and the moving one closes on the corner
+    # opposite it. Level grasps as before.
+    faces: 72
+    fixed_finger_on_face: true
+  cube:
+    # Gripped across a corner, parallel jaws touch two edges and the cube twists in the jaws (into its neighbours, in
+    # a cluster): square to its faces.
+    faces: 90
+  cube_small:
+    # Level: the jaws come at it from the side, square to the reach, and land across a corner more often than on its
+    # faces: a little more room (55 -> 65 mm between the fingertips). The large cube opens as before.
+    level_open_extra_mm: 10
+    # 30 mm tall: too short for a level grasp below its top (that is the last resort, the grasp point over it, the
+    # fingers ~7 mm over the table) and top-down the fingertips stayed 12 mm over the table. As the dodecahedron:
+    # grasped as low as it goes, the fingertips pressed 3 mm onto the table, the arm may touch the table on the way.
+    touch_table: 0.003
+    touch_table_arm: true
+  dodecahedron:
+    # Both sizes: grasped as low as it goes, the fingertips pressed 3 mm onto the table; the arm may touch the table
+    # on that grasp's way down and up (far from the base the wrist and forearm come down near it).
+    touch_table: 0.003
+    touch_table_arm: true
